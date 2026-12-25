@@ -2382,6 +2382,21 @@ function renderAutopilot(ap, mode = "sim") {
   }
   byId("apLockBlocks").textContent = `${s.t7_lock_blocks ?? 0} 次`;
 
+  // Wallet summary (external wallet ⇄ platform account)
+  const w = ap.wallet || null;
+  if (byId("apWalletBar")) byId("apWalletBar").style.display = isLive && w ? "" : "none";
+  if (w) {
+    if (byId("apWalletBalance")) byId("apWalletBalance").textContent = money(w.wallet_balance);
+    if (byId("apWalletDeposited")) byId("apWalletDeposited").textContent = money(w.total_deposited);
+    if (byId("apWalletWithdrawn")) byId("apWalletWithdrawn").textContent = money(w.total_withdrawn_net);
+    if (byId("apWalletFeesPaid")) byId("apWalletFeesPaid").textContent = money(w.total_withdraw_fees_paid);
+    const wBtn = byId("apWalletWithdrawBtn");
+    if (wBtn) {
+      const wr = Number(w.withdraw_fee_rate || 0) * 100;
+      wBtn.textContent = wr > 0 ? `提现到钱包 (扣${wr.toFixed(1)}%)` : "提现到钱包 (0%费)";
+    }
+  }
+
   // Fee Breakdown & Platform Comparison Table
   const steamWarn = byId("apSteamWarnPill");
   if (steamWarn) steamWarn.style.display = fb.steam_cashout_warning ? "" : "none";
@@ -2991,6 +3006,37 @@ function wireEvents() {
   });
   byId("apRunSimBtn")?.addEventListener("click", runAutopilotSimulation);
   byId("apStepLiveBtn")?.addEventListener("click", stepAutopilotLive);
+  byId("apWalletAllCashBtn")?.addEventListener("click", () => {
+    const cash = Number(state.autopilotData?.summary?.cash ?? state.autopilotData?.wallet?.available_cash ?? 0);
+    if (byId("apWalletAmount")) byId("apWalletAmount").value = cash > 0 ? cash.toFixed(2) : "";
+  });
+  byId("apWalletDepositBtn")?.addEventListener("click", async () => {
+    const amt = Number(byId("apWalletAmount")?.value || 0);
+    if (!(amt > 0)) return setStatus("请输入大于 0 的充值金额");
+    const { ok, data } = await postJson("/api/autopilot/wallet/deposit", { amount: amt });
+    if (ok && data.autopilot) {
+      state.autopilotData = data.autopilot;
+      renderAutopilot(data.autopilot, "live");
+      if (byId("apWalletAmount")) byId("apWalletAmount").value = "";
+      setStatus(`已充值 ${money(amt)} 到平台账户（0% 手续费）`);
+    } else {
+      setStatus(`充值失败：${data.error || "未知错误"}`);
+    }
+  });
+  byId("apWalletWithdrawBtn")?.addEventListener("click", async () => {
+    const amt = Number(byId("apWalletAmount")?.value || 0);
+    if (!(amt > 0)) return setStatus("请输入大于 0 的提现金额");
+    const { ok, data } = await postJson("/api/autopilot/wallet/withdraw", { amount: amt });
+    if (ok && data.autopilot) {
+      state.autopilotData = data.autopilot;
+      renderAutopilot(data.autopilot, "live");
+      if (byId("apWalletAmount")) byId("apWalletAmount").value = "";
+      const last = data.autopilot?.wallet?.ledger?.[0];
+      setStatus(last ? `已提现 ${money(last.amount)} → 到账钱包 ${money(last.net_amount)}（实扣提现费 ${money(last.fee)}）` : "提现成功");
+    } else {
+      setStatus(`提现失败：${data.error || "未知错误"}`);
+    }
+  });
   byId("apMaxReturnPresetBtn")?.addEventListener("click", () => {
     if (byId("apPlatform")) byId("apPlatform").value = "auto_best";
     syncAutopilotPlatformFees();

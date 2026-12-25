@@ -483,3 +483,29 @@ def test_max_return_unrestricted_config_and_auto_best_platform() -> None:
     assert t_cm.buy_cost_multiplier == 1.0
     assert t_cm.fee_rate == 0.02
     assert w == 0.0
+
+
+def test_autopilot_wallet_deposit_and_withdraw_fee(tmp_path: Path) -> None:
+    from cs_quant.ai_autopilot import deposit_to_autopilot, reset_autopilot_account, withdraw_from_autopilot
+
+    ledger = tmp_path / "ap_wallet.json"
+    grouped = {}
+    reset_autopilot_account({"initial_capital": 5000.0, "platform": "buff"}, grouped=grouped, path=ledger)
+
+    # Deposit is 0% fee
+    s1 = deposit_to_autopilot(2000.0, grouped=grouped, path=ledger)
+    assert s1["summary"]["cash"] == 7000.0
+    assert s1["wallet"]["total_deposited"] == 7000.0
+    assert s1["wallet"]["total_withdraw_fees_paid"] == 0.0
+
+    # Withdraw charges exact 1.0% fee ONLY on the withdrawn amount
+    s2 = withdraw_from_autopilot(1000.0, grouped=grouped, path=ledger)
+    assert s2["summary"]["cash"] == 6000.0
+    assert s2["wallet"]["wallet_balance"] == 990.0
+    assert s2["wallet"]["total_withdraw_fees_paid"] == 10.0
+    assert s2["wallet"]["total_withdrawn_gross"] == 1000.0
+    assert s2["wallet"]["total_withdrawn_net"] == 990.0
+
+    # Cannot withdraw more than available cash
+    with pytest.raises(ValueError, match="可用现金不足"):
+        withdraw_from_autopilot(99999.0, grouped=grouped, path=ledger)

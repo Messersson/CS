@@ -24,6 +24,7 @@ from .security import api_token, check_write_access
 from .updater import apply_update, check_for_updates, get_local_version_info
 from .ai_autopilot import (
     build_autopilot_snapshot,
+    deposit_to_autopilot,
     item_category,
     item_matches_focus,
     load_autopilot_account,
@@ -31,6 +32,7 @@ from .ai_autopilot import (
     reset_autopilot_account,
     run_autopilot_simulation,
     step_autopilot_live,
+    withdraw_from_autopilot,
 )
 from .market_report import build_market_flow_report
 from .auto_optimizer import (
@@ -323,6 +325,14 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/autopilot/mark":
                 execute_exits = bool(body.get("execute_exits", True))
                 self._send_json({"ok": True, "autopilot": mark_autopilot_live(execute_exits=execute_exits)})
+            elif parsed.path == "/api/autopilot/wallet/deposit":
+                amt = float(body.get("amount", 0.0))
+                note = str(body.get("note") or "")
+                self._send_json({"ok": True, "autopilot": deposit_to_autopilot(amt, note=note)})
+            elif parsed.path == "/api/autopilot/wallet/withdraw":
+                amt = float(body.get("amount", 0.0))
+                note = str(body.get("note") or "")
+                self._send_json({"ok": True, "autopilot": withdraw_from_autopilot(amt, note=note)})
             elif parsed.path == "/api/tracker/optimize":
                 bucket = str(body.get("source_bucket") or "real").strip()
                 ret_days = max(1, min(90, int(body.get("retention_days", DEFAULT_RETENTION_DAYS))))

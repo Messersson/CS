@@ -1765,10 +1765,12 @@ def build_autopilot_snapshot(
     summary, fee_breakdown, platform_comparison = _attach_fee_and_cashout(
         summary, cfg, cm, full_cm, withdraw_rate, eq_curve, closed, open_out
     )
+    wallet = _wallet_summary(account, cfg, withdraw_rate)
     return {
         "mode": "live_autopilot",
         "config": asdict(cfg),
         "summary": summary,
+        "wallet": wallet,
         "fee_breakdown": fee_breakdown,
         "platform_comparison": platform_comparison,
         "equity_curve": eq_curve[-260:],
@@ -2174,9 +2176,137 @@ def step_autopilot_live(
     return snap
 
 
+# 外部钱包 ⇄ 平台账户资金划转（充入 0% 费，提现按当前平台提现费率实扣一次）
+def _ensure_wallet_fields(account: dict[str, Any]) -> None:
+    init_cap = float((account.get("config") or {}).get("initial_capital") or 0.0)
+    account.setdefault("wallet_balance", 0.0)
+    account.setdefault("total_deposited", round(init_cap, 2))
+    account.setdefault("total_withdrawn_gross", 0.0)
+    account.setdefault("total_withdrawn_net", 0.0)
+    account.setdefault("total_withdraw_fees_paid", 0.0)
+    account.setdefault("wallet_ledger", [])
+
+
+def _wallet_summary(account: dict[str, Any], cfg: AutopilotConfig, withdraw_rate: float) -> dict[str, Any]:
+    _ensure_wallet_fields(account)
+    cash = float(account.get("cash") or 0.0)
+    w_bal = float(account.get("wallet_balance") or 0.0)
+    tot_dep = float(account.get("total_deposited") or 0.0)
+    tot_w_gross = float(account.get("total_withdrawn_gross") or 0.0)
+    tot_w_net = float(account.get("total_withdrawn_net") or 0.0)
+    tot_w_fee = float(account.get("total_withdraw_fees_paid") or 0.0)
+    return {
+        "wallet_balance": round(w_bal, 2),
+        "available_cash": round(cash, 2),
+        "withdraw_fee_rate": round(withdraw_rate, 4),
+        "total_deposited": round(tot_dep, 2),
+        "total_withdrawn_gross": round(tot_w_gross, 2),
+        "total_withdrawn_net": round(tot_w_net, 2),
+        "total_withdraw_fees_paid": round(tot_w_fee, 2),
+        "net_contributed": round(tot_dep - tot_w_gross, 2),
+        "combined_assets_hint": round(w_bal + cash, 2),
+        "ledger": list(reversed((account.get("wallet_ledger") or [])[-30:])),
+    }
+
+
+def deposit_to_autopilot(
+    amount: float,
+    *,
+    note: str = "",
+    grouped: dict[str, list[MarketRecord]] | None = None,
+    path: Path = DEFAULT_AUTOPILOT_FILE,
+) -> dict[str, Any]:
+    """从外部钱包充值进入托管账户（0% 手续费，增加平台可用现金）。"""
+    amt = round(float(amount), 2)
+    if amt <= 0:
+        raise ValueError("充值金额必须大于 0")
+    account = load_autopilot_account(path)
+    _ensure_wallet_fields(account)
+    if grouped is None:
+        grouped, _ = load_real_kline_dataset()
+    as_of, close_map = _latest_real_closes(grouped)
+    account["cash"] = round(float(account["cash"]) + amt, 2)
+    account["total_deposited"] = round(float(account["total_deposited"]) + amt, 2)
+    # 若尚未建仓或按外部钱包追加本金，同步提升本金基数便于客观核算收益率
+    account.setdefault("config", {})["initial_capital"] = round(
+        float(account["config"].get("initial_capital") or 0.0) + amt, 2
+    )
+    account.setdefault("wallet_ledger", []).append(
+        {
+            "id": uuid.uuid4().hex[:8],
+            "timestamp": _now_iso(),
+            "date": date.today().isoformat(),
+            "type": "DEPOSIT",
+            "amount": amt,
+            "fee": 0.0,
+            "net_amount": amt,
+            "account_cash_after": account["cash"],
+            "wallet_balance_after": round(float(account["wallet_balance"]), 2),
+            "note": note.strip() or "从钱包充入平台账户（0% 手续费）",
+        }
+    )
+    _update_equity_point(account, max(as_of, date.today()), close_map)
+    save_autopilot_account(account, path)
+    return build_autopilot_snapshot(account, grouped=grouped)
+
+
+def withdraw_from_autopilot(
+    amount: float,
+    *,
+    note: str = "",
+    grouped: dict[str, list[MarketRecord]] | None = None,
+    path: Path = DEFAULT_AUTOPILOT_FILE,
+) -> dict[str, Any]:
+    """从托管账户可用现金提现至外部钱包（按当前平台提现费率实扣一次手续费）。"""
+    amt = round(float(amount), 2)
+    if amt <= 0:
+        raise ValueError("提现金额必须大于 0")
+    account = load_autopilot_account(path)
+    _ensure_wallet_fields(account)
+    cash = float(account["cash"])
+    if amt > cash + 1e-6:
+        raise ValueError(
+            f"可用现金不足（申请 ¥{amt:.2f}，当前可用现金 ¥{cash:.2f}；仓库饰品需先卖出成交后才可提现）"
+        )
+    amt = min(amt, cash)
+    cfg = AutopilotConfig(**account.get("config", {})).normalized()
+    _, _, withdraw_rate = _resolve_cost_models(cfg)
+    w_fee = round(amt * withdraw_rate, 2)
+    net_to_wallet = round(amt - w_fee, 2)
+
+    account["cash"] = round(max(0.0, cash - amt), 2)
+    account["wallet_balance"] = round(float(account["wallet_balance"]) + net_to_wallet, 2)
+    account["total_withdrawn_gross"] = round(float(account["total_withdrawn_gross"]) + amt, 2)
+    account["total_withdrawn_net"] = round(float(account["total_withdrawn_net"]) + net_to_wallet, 2)
+    account["total_withdraw_fees_paid"] = round(float(account["total_withdraw_fees_paid"]) + w_fee, 2)
+    account.setdefault("wallet_ledger", []).append(
+        {
+            "id": uuid.uuid4().hex[:8],
+            "timestamp": _now_iso(),
+            "date": date.today().isoformat(),
+            "type": "WITHDRAW",
+            "amount": round(amt, 2),
+            "fee": w_fee,
+            "fee_rate": round(withdraw_rate, 4),
+            "net_amount": net_to_wallet,
+            "account_cash_after": account["cash"],
+            "wallet_balance_after": account["wallet_balance"],
+            "note": note.strip() or f"提现至外部钱包（实扣 {withdraw_rate * 100:.2f}% 提现费 ¥{w_fee:.2f}）",
+        }
+    )
+    if grouped is None:
+        grouped, _ = load_real_kline_dataset()
+    as_of, close_map = _latest_real_closes(grouped)
+    _update_equity_point(account, max(as_of, date.today()), close_map)
+    save_autopilot_account(account, path)
+    return build_autopilot_snapshot(account, grouped=grouped)
+
+
 # 并发安全：托管账户为「读-改-写」JSON，统一进程内重入锁，避免手动调仓/盯市/重置并发覆盖
 from .security import locked_state as _locked_state  # noqa: E402
 
 step_autopilot_live = _locked_state(step_autopilot_live)
 mark_autopilot_live = _locked_state(mark_autopilot_live)
 reset_autopilot_account = _locked_state(reset_autopilot_account)
+deposit_to_autopilot = _locked_state(deposit_to_autopilot)
+withdraw_from_autopilot = _locked_state(withdraw_from_autopilot)
