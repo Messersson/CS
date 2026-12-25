@@ -509,7 +509,7 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         params = parse_qs(query)
         search = unquote(params.get("q", [""])[0]).strip()
         remote = params.get("remote", ["0"])[0].lower() in {"1", "true", "yes", "on"}
-        limit = max(1, min(int(params.get("limit", [250])[0]), 500))
+        limit = max(1, min(int(params.get("limit", [350])[0]), 500))
         items = available_items(
             DEFAULT_DATA_FILE,
             query=search,
