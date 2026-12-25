@@ -213,7 +213,8 @@
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <select id="radarFocus" class="ctrl-select" title="筛选扫描品类与价位档位">
-                <option value="gun_glove_core" selected>枪皮+手套 (几十/百/千元档)</option>
+                <option value="all" selected>全部品类 (枪皮/手套/刀皮/武器箱)</option>
+                <option value="gun_glove_core">枪皮+手套 (几十/百/千元档)</option>
                 <option value="tier_1000">仅千元档 (¥1,000~¥9,999)</option>
                 <option value="tier_100">仅百元档 (¥100~¥999)</option>
                 <option value="tier_10">仅几十元档 (&lt;¥100)</option>
@@ -221,7 +222,6 @@
                 <option value="glove">仅手套</option>
                 <option value="knife">仅刀具</option>
                 <option value="case">仅武器箱</option>
-                <option value="all">全部标的 (含万元档)</option>
               </select>
               <button id="radarScanBtn" class="btn btn-primary" type="button">扫描聚焦标的池</button>
             </div>
@@ -639,7 +639,8 @@
             </label>
             <label title="默认聚焦几十元/百元/千元档枪皮与手套"><span>聚焦标的池</span>
               <select id="apFocus" class="ctrl-select">
-                <option value="gun_glove_core" selected>枪皮+手套 (几十/百/千元档)</option>
+                <option value="all" selected>全部品类 (枪皮/手套/刀皮/武器箱)</option>
+                <option value="gun_glove_core">枪皮+手套 (几十/百/千元档)</option>
                 <option value="tier_1000">仅千元档 (¥1,000~¥9,999)</option>
                 <option value="tier_100">仅百元档 (¥100~¥999)</option>
                 <option value="tier_10">仅几十元档 (&lt;¥100)</option>
@@ -647,7 +648,6 @@
                 <option value="glove">仅手套</option>
                 <option value="knife">仅刀具</option>
                 <option value="case">仅武器箱</option>
-                <option value="all">全部标的 (含万元档)</option>
               </select>
             </label>
             <label><span>交易平台</span>

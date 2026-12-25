@@ -446,7 +446,7 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         params = parse_qs(query)
         horizon = max(1, min(30, int(params.get("horizon", [3])[0])))
         threshold = max(0.0, min(0.35, float(params.get("threshold", [0.08])[0])))
-        focus = params.get("focus", ["gun_glove_core"])[0].strip().lower() or "gun_glove_core"
+        focus = params.get("focus", ["all"])[0].strip().lower() or "all"
         grouped_real, _ = load_real_kline_dataset()
         rows: list[dict[str, object]] = []
         for item_id, recs in sorted(grouped_real.items()):

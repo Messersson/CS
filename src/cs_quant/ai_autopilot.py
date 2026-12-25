@@ -139,7 +139,7 @@ class AutopilotConfig:
     fee_rate: float | None = None
     withdraw_fee_rate: float | None = None
     engine: str = "blend"  # direction_stack | wyckoff_panel | blend
-    focus: str = "gun_glove_core"  # all | gun_glove_core | tier_1000 | tier_100 | tier_10 | gun | glove | knife | case
+    focus: str = "all"  # all（枪皮/手套/刀皮/武器箱全部）| gun_glove_core | tier_1000 | tier_100 | tier_10 | gun | glove | knife | case
     horizon: int = 7
     lookback_days: int = 90
     rebalance_every: int = 7
@@ -162,7 +162,7 @@ class AutopilotConfig:
         sizing = str(self.sizing_mode or "inverse_vol").strip().lower()
         if sizing not in {"inverse_vol", "equal", "max_return"}:
             sizing = "inverse_vol"
-        focus = str(self.focus or "gun_glove_core").strip().lower()
+        focus = str(self.focus or "all").strip().lower()
         if focus not in {"all", "gun_glove_core", "tier_1000", "tier_100", "tier_10", "gun", "glove", "knife", "case"}:
             focus = "all"
         cost_mode = str(self.cost_mode or "fee_only").strip().lower()
