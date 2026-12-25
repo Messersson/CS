@@ -44,6 +44,11 @@ from .auto_optimizer import (
 )
 from .buy_ranking import build_buy_ranking, build_horizon_comparison, build_real_buy_ranking
 from .direction_model import predict_direction_signal
+from .forecast_history_30m import (
+    get_30m_forecast_history,
+    record_30m_forecast_snapshot,
+    touch_watched_item,
+)
 from .forecast_tracker import (
     DEFAULT_RETENTION_DAYS,
     list_comparisons,
@@ -246,6 +251,14 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 self._handle_tracker_compare(parsed.query)
             elif parsed.path == "/api/tracker/retention":
                 self._send_json({"retention": retention_status()})
+            elif parsed.path == "/api/tracker/history-30m":
+                params = parse_qs(parsed.query)
+                item = unquote(params.get("item", [""])[0]).strip()
+                limit = max(1, min(48, int(params.get("limit", [8])[0])))
+                h_raw = params.get("horizon", [""])[0].strip()
+                h_val = int(h_raw) if h_raw.isdigit() else None
+                curves = get_30m_forecast_history(item, limit=limit, horizon=h_val)
+                self._send_json({"item_id": item, "count": len(curves), "curves": curves})
             elif parsed.path == "/api/direction/scan":
                 self._handle_direction_scan(parsed.query)
             elif parsed.path == "/api/portfolio":
@@ -603,17 +616,31 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         live = params.get("live", ["1"])[0] in {"1", "true", "yes", "on"}
         log_flag = params.get("log", ["1"])[0] in {"1", "true", "yes", "on"}
         selected = [model.strip() for model in models.split(",") if model.strip()] or None
-        self._send_json(
-            forecast_item(
-                item,
-                DEFAULT_DATA_FILE,
-                horizon,
-                selected,
-                use_live=live,
-                cost_model=_cost_model_from(params),
-                record_ledger=log_flag,
-            )
+        payload = forecast_item(
+            item,
+            DEFAULT_DATA_FILE,
+            horizon,
+            selected,
+            use_live=live,
+            cost_model=_cost_model_from(params),
+            record_ledger=log_flag,
         )
+        # 永久保留当前 30 分钟槽的预测轨迹，并加入后台每 30 分钟滚动重预测队列
+        try:
+            touch_watched_item(item)
+            best_m = (payload.get("models") or [None])[0]
+            if best_m and best_m.get("forecast"):
+                record_30m_forecast_snapshot(
+                    item_id=item,
+                    model_id=str(best_m.get("model_id") or payload.get("best_model_id") or "best"),
+                    as_of_date=str(payload.get("as_of_price_date") or ""),
+                    last_price=float(payload.get("last_price") or 0.0),
+                    points=list(best_m["forecast"]),
+                    horizon=int(payload.get("horizon") or horizon),
+                )
+        except Exception:
+            pass
+        self._send_json(payload)
 
     def _handle_cost_estimate(self, query: str) -> None:
         params = parse_qs(query)

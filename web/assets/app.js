@@ -479,6 +479,41 @@ function drawPriceChart(payload) {
   }
   ctx.stroke();
 
+  // Previous 30m archived forecast ghost curves (oldest faint -> newest clearer)
+  const hist30mOn = Boolean(byId("showHistory30mToggle")?.checked ?? true);
+  const hist30mCurves = hist30mOn && Array.isArray(state.history30mCurves) ? state.history30mCurves : [];
+  if (hist30mCurves.length) {
+    const dateIdxMap = new Map(s.dates.map((ds, i) => [ds, i]));
+    hist30mCurves.forEach((hc, ci) => {
+      const pts = hc.points || [];
+      if (!pts.length) return;
+      const alpha = 0.22 + 0.45 * ((ci + 1) / hist30mCurves.length);
+      ctx.strokeStyle = `rgba(250, 204, 21, ${alpha.toFixed(2)})`;
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      let started = false;
+      const anchorIdx = dateIdxMap.get(String(hc.as_of_date || "").slice(0, 10));
+      if (anchorIdx !== undefined && Number(hc.last_price) > 0) {
+        ctx.moveTo(xAt(anchorIdx), yAt(Number(hc.last_price)));
+        started = true;
+      }
+      pts.forEach((pt) => {
+        const gi = dateIdxMap.get(String(pt.date || "").slice(0, 10));
+        if (gi !== undefined && Number(pt.price) > 0) {
+          if (!started) {
+            ctx.moveTo(xAt(gi), yAt(Number(pt.price)));
+            started = true;
+          } else {
+            ctx.lineTo(xAt(gi), yAt(Number(pt.price)));
+          }
+        }
+      });
+      if (started) ctx.stroke();
+      ctx.setLineDash([]);
+    });
+  }
+
   // Forecast curves (up to 5 models)
   const anchorP = s.history[s.histLen - 1];
   s.models.forEach((m, mi) => {
@@ -569,6 +604,11 @@ function drawPriceChart(payload) {
   if (aiCurve.length) {
     ctx.fillStyle = "#f472b6";
     ctx.fillText("◆ AI预测", lx, 16);
+    lx += 68;
+  }
+  if (hist30mCurves.length) {
+    ctx.fillStyle = "#facc15";
+    ctx.fillText(`⋯ 历史30m(${hist30mCurves.length})`, lx, 16);
   }
 
   if (chartState.hoverIdx !== null && chartState.hoverIdx < s.totalLen) {
@@ -961,12 +1001,26 @@ async function runOverviewAiPredict() {
   }
 }
 
+async function loadHistory30mForCurrent() {
+  const item = state.data?.item_id;
+  const horizon = state.data?.horizon;
+  if (!item) return;
+  try {
+    const res = await fetchJson(`/api/tracker/history-30m?item=${encodeURIComponent(item)}&limit=8&horizon=${encodeURIComponent(horizon || "")}`);
+    state.history30mCurves = res.curves || [];
+    const cntEl = byId("history30mCount");
+    if (cntEl) cntEl.textContent = state.history30mCurves.length ? ` (${state.history30mCurves.length})` : "";
+    if (state.data && state.view === "overview") drawPriceChart(state.data);
+  } catch (_) {}
+}
+
 function renderForecast(payload) {
   state.data = payload;
   if (state.aiForecast && (state.aiForecast.item_id !== payload.item_id || Number(state.aiForecast.horizon) !== Number(payload.horizon))) {
     state.aiForecast = null;
   }
   renderAiPredictCard(state.aiForecast);
+  loadHistory30mForCurrent();
   const best = payload.models?.[0];
   if (!best) return;
   const plan = best.trade_plan || payload.trade_plan || {};
@@ -3113,6 +3167,9 @@ function wireEvents() {
     renderAiPredictCard(null);
     if (state.data) drawPriceChart(state.data);
   });
+  byId("showHistory30mToggle")?.addEventListener("change", () => {
+    if (state.data) drawPriceChart(state.data);
+  });
   byId("llmConfigOpenBtn")?.addEventListener("click", openLlmConfigModal);
   byId("closeLlmModalBtn")?.addEventListener("click", () => byId("llmConfigModal")?.classList.remove("is-open"));
   byId("llmConfigModal")?.addEventListener("click", (e) => {
@@ -3163,6 +3220,7 @@ async function refreshRealPoolBadge() {
     if (poolGrew || syncRefreshed) {
       if (state.view === "paper" || state.paperLoaded) loadPaperStatus();
       if (state.view === "autopilot" && state.autopilotMode === "live") loadAutopilotLive();
+      if (state.view === "overview" && state.data) loadHistory30mForCurrent();
       state.radarLoaded = false;
       state.buyLoaded = false;
       fetchJson("/api/items").then((p) => {

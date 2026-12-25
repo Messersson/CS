@@ -929,6 +929,21 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
             except Exception:
                 pass
 
+            # 每 30 分钟自动对在仓/关注/基准标的重新预测并追加保留历史预测曲线档案
+            reforecast_meta: dict[str, Any] = {}
+            try:
+                from .forecast_history_30m import run_30m_system_reforecast
+
+                rf = run_30m_system_reforecast(extra_items=sorted(held_items) if 'held_items' in dir() else [], horizon=14)
+                reforecast_meta = {
+                    "last_reforecast_at": _now_iso(),
+                    "last_reforecast_slot": rf.get("slot_30m"),
+                    "last_reforecast_count": int(rf.get("recorded") or 0),
+                    "history_30m_kept": int(rf.get("archive_kept") or 0),
+                }
+            except Exception:
+                reforecast_meta = {}
+
         # 4) 每 2 周（14 天）自动执行一次递归自优化：平日仅同步 14 天滚动保留库，满 14 天才更新参数权重以防噪声过拟合
         opt_meta: dict[str, Any] = {}
         if not _STOP_EVENT.is_set():
@@ -973,6 +988,7 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
                     "last_sync_at": _now_iso(),
                     "last_mtm_at": last_mtm_at,
                     "next_run_epoch": time.time() + SYNC_INTERVAL_SECONDS,
+                    **reforecast_meta,
                     **opt_meta,
                 }
             )
