@@ -262,7 +262,7 @@ function renderItems() {
       .filter(Boolean)
       .some((v) => String(v).toLowerCase().includes(filter));
   });
-  filtered.slice(0, 400).forEach((item) => {
+  filtered.slice(0, 600).forEach((item) => {
     const opt = document.createElement("option");
     opt.value = item.item_id;
     opt.textContent = `${itemName(item.item_id)} · ${money(item.latest_price)}`;
