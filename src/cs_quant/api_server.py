@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .auto_sync import get_sync_status, start_auto_sync_worker, trigger_sync_async
 from .config import DEFAULT_DATA_FILE, DEFAULT_HORIZON, ROOT_DIR, WEB_DIR
-from .costs import DEFAULT_COST_MODEL, CostModel, describe_cost_presets, get_cost_preset
+from .costs import DEFAULT_COST_MODEL, CostModel, describe_cost_presets, get_cost_preset, sell_fee_only_model
 from .gpt_forecast import GPTForecastError, gpt_forecast_item
 from .data import group_by_item, load_market_data
 from . import __version__
@@ -123,6 +123,7 @@ def _autopilot_cfg_from_body(body: dict[str, object]) -> dict[str, object]:
     keys = (
         "initial_capital",
         "platform",
+        "cost_mode",
         "fee_rate",
         "withdraw_fee_rate",
         "engine",
@@ -488,7 +489,12 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             raise ValueError(f"标的 {item_id} 暂无真实市场行情报价，禁止按编造价格成交")
         qty = float(body.get("qty", 1.0))
         platform = str(body.get("platform") or "") or None
-        cm = get_cost_preset(platform) if platform else None
+        cost_mode = str(body.get("cost_mode") or "fee_only").strip().lower()
+        cm = (
+            get_cost_preset(platform)
+            if cost_mode == "conservative"
+            else sell_fee_only_model(platform)
+        )
         result = place_paper_order(
             item_id=item_id,
             side=side,

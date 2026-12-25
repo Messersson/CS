@@ -132,6 +132,7 @@ def item_matches_focus(item_id: str, price: float, focus: str) -> bool:
 class AutopilotConfig:
     initial_capital: float = 100_000.0
     platform: str = "buff"
+    cost_mode: str = "fee_only"  # fee_only（买入0费/卖出仅平台费）| conservative（含双边价差与滑点）
     fee_rate: float | None = None
     withdraw_fee_rate: float | None = None
     engine: str = "blend"  # direction_stack | wyckoff_panel | blend
@@ -161,6 +162,9 @@ class AutopilotConfig:
         focus = str(self.focus or "gun_glove_core").strip().lower()
         if focus not in {"all", "gun_glove_core", "tier_1000", "tier_100", "tier_10", "gun", "glove", "knife", "case"}:
             focus = "all"
+        cost_mode = str(self.cost_mode or "fee_only").strip().lower()
+        if cost_mode not in {"fee_only", "conservative"}:
+            cost_mode = "fee_only"
         horizon = max(3, min(30, int(self.horizon)))
         base_cm = get_cost_preset(self.platform)
         eff_fee = (
@@ -177,6 +181,7 @@ class AutopilotConfig:
         return AutopilotConfig(
             initial_capital=max(100.0, float(self.initial_capital)),
             platform=base_cm.platform,
+            cost_mode=cost_mode,
             fee_rate=round(eff_fee, 5),
             withdraw_fee_rate=round(eff_withdraw, 5),
             engine=engine,
@@ -201,8 +206,10 @@ class AutopilotConfig:
 def _resolve_cost_models(cfg: AutopilotConfig) -> tuple[CostModel, CostModel, float]:
     """返回 (场内交易成本模型[无提现费], 含提现全成本模型, 提现费率)。
 
-    场内买卖滚存期间仅扣除平台交易手续费与价差滑点；
-    提现手续费仅在资金离开平台时扣除一次，避免每次换仓重复虚计提现费。
+    默认 `cost_mode="fee_only"`（真实挂单口径）：
+      - 买入 0% 手续费、0% 价差滑点；
+      - 卖出仅扣平台交易手续费（不重复扣提现费）；
+      - 提现手续费仅在资金离开平台时扣除一次。
     """
     base = get_cost_preset(cfg.platform)
     eff_fee = cfg.fee_rate if cfg.fee_rate is not None else base.fee_rate
@@ -211,12 +218,15 @@ def _resolve_cost_models(cfg: AutopilotConfig) -> tuple[CostModel, CostModel, fl
         if cfg.withdraw_fee_rate is not None
         else DEFAULT_WITHDRAW_RATES.get(base.platform, base.withdraw_fee_rate)
     )
+    use_slip = str(getattr(cfg, "cost_mode", "fee_only") or "fee_only").lower() == "conservative"
+    h_spread = base.half_spread if use_slip else 0.0
+    slip = base.slippage if use_slip else 0.0
     trading_cm = CostModel(
         platform=base.platform,
         fee_rate=eff_fee,
         withdraw_fee_rate=0.0,
-        half_spread=base.half_spread,
-        slippage=base.slippage,
+        half_spread=h_spread,
+        slippage=slip,
         capital_rate_annual=base.capital_rate_annual,
         trade_lock_days=base.trade_lock_days,
     )
@@ -224,8 +234,8 @@ def _resolve_cost_models(cfg: AutopilotConfig) -> tuple[CostModel, CostModel, fl
         platform=base.platform,
         fee_rate=eff_fee,
         withdraw_fee_rate=eff_withdraw,
-        half_spread=base.half_spread,
-        slippage=base.slippage,
+        half_spread=h_spread,
+        slippage=slip,
         capital_rate_annual=base.capital_rate_annual,
         trade_lock_days=base.trade_lock_days,
     )
@@ -255,8 +265,19 @@ def _compute_platform_comparison(
     rows: list[dict[str, Any]] = []
     # 使用原始成交金额精确重放
     base_platforms = ("buff", "youpin", "csfloat", "c5", "steam", "otc_low")
+    use_slip = source_cm.side_slippage > 0
     for pkey in base_platforms:
         pcm = get_cost_preset(pkey)
+        if not use_slip:
+            pcm = CostModel(
+                platform=pcm.platform,
+                fee_rate=pcm.fee_rate,
+                withdraw_fee_rate=pcm.withdraw_fee_rate,
+                half_spread=0.0,
+                slippage=0.0,
+                capital_rate_annual=pcm.capital_rate_annual,
+                trade_lock_days=pcm.trade_lock_days,
+            )
         pw = DEFAULT_WITHDRAW_RATES.get(pkey, pcm.withdraw_fee_rate)
         sim_cash = initial_capital
         trade_fees = 0.0

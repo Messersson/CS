@@ -9,6 +9,16 @@
 
 ---
 
+## [1.1.1] - 2026-12-25
+
+### 修复（Fixed）
+- **统一全站真实挂单成本口径（买入 0% 手续费，卖出仅扣平台交易手续费）**：
+  - 新增 `costs.sell_fee_only_model()`（`half_spread=0`、`slippage=0`、`withdraw_fee_rate=0`），保留 `DEFAULT_COST_MODEL` 兼容已有风控与保守吃单研究测试；
+  - `模拟实盘` (`paper_trading.py` / `/api/paper/order`) 默认按 **买入 `¥0.00` 手续费（`exec_price == market_price`）、卖出仅扣平台费（BUFF `2.5%` / C5 `2.0%` / 悠悠有品 `2.0%`）** 结算，不再每笔叠加 `1.2%+1.2%` 价差滑点或重复扣提现费；
+  - `AI 托管` (`ai_autopilot.py`) 新增 `cost_mode`（默认 `"fee_only"`，可选 `"conservative"`），场内滚存与 6 平台对比表均按 **买入 0 费 / 卖出仅平台费** 执行，提现抽点仅在「预计一次性提现到手」单独扣除一次。
+
+---
+
 ## [1.1.0] - 2026-12-25
 
 ### 新增（Added）

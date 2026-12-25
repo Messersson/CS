@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import DATA_DIR
-from .costs import DEFAULT_COST_MODEL, DEFAULT_TRADE_LOCK_DAYS, CostModel, get_cost_preset
+from .costs import DEFAULT_COST_MODEL, DEFAULT_TRADE_LOCK_DAYS, CostModel, get_cost_preset, sell_fee_only_model
 
 
 DEFAULT_LEDGER_FILE = DATA_DIR / "paper_account.json"
@@ -240,7 +240,7 @@ def place_paper_order(
     if price <= 0 or qty <= 0:
         raise ValueError("price and qty must be positive")
 
-    cm = cost_model or get_cost_preset(account.get("platform", "buff"))
+    cm = cost_model or sell_fee_only_model(account.get("platform", "buff"))
     # 市场硬规则：CS2 饰品买入后至少冷却 7 天（T+7），任何成本模型覆盖都不得放宽
     lock_days = max(DEFAULT_TRADE_LOCK_DAYS, int(cm.trade_lock_days))
     today = _parse_date(order_date)

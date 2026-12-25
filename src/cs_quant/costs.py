@@ -194,6 +194,21 @@ def get_cost_preset(platform: str | None) -> CostModel:
     return PLATFORM_PRESETS.get(key, DEFAULT_COST_MODEL)
 
 
+def sell_fee_only_model(platform: str | None = None, *, fee_rate: float | None = None) -> CostModel:
+    """真实挂单滚存口径：买入 0% 手续费与 0% 滑点，卖出仅扣平台交易手续费，不按次扣提现费。"""
+    base = get_cost_preset(platform)
+    eff_fee = base.fee_rate if fee_rate is None else max(0.0, float(fee_rate))
+    return CostModel(
+        platform=base.platform,
+        fee_rate=eff_fee,
+        withdraw_fee_rate=0.0,
+        half_spread=0.0,
+        slippage=0.0,
+        capital_rate_annual=0.0,
+        trade_lock_days=base.trade_lock_days,
+    )
+
+
 def describe_cost_presets() -> list[dict[str, object]]:
     """返回所有平台预设供前端下拉与成本对比使用。"""
     out: list[dict[str, object]] = []
