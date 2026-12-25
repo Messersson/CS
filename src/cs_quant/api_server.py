@@ -34,7 +34,13 @@ from .ai_autopilot import (
     step_autopilot_live,
     withdraw_from_autopilot,
 )
-from .market_overview import get_market_overview
+from .market_overview import fetch_broad_market_index, get_market_overview
+from .secret_store import (
+    clear_steamdt_api_key,
+    get_steamdt_key_status,
+    migrate_legacy_steamdt_key,
+    save_steamdt_api_key,
+)
 from .market_report import build_market_flow_report
 from .auto_optimizer import (
     backfill_ledger_from_records,
@@ -275,6 +281,8 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 params = parse_qs(parsed.query)
                 ref = params.get("refresh", ["0"])[0] in {"1", "true", "yes", "on"}
                 self._send_json({"overview": get_market_overview(refresh=ref)})
+            elif parsed.path == "/api/steamdt/config":
+                self._send_json({"ok": True, "steamdt": get_steamdt_key_status()})
             elif parsed.path == "/api/market/buy-ranking":
                 self._handle_buy_ranking(parsed.query)
             elif parsed.path == "/api/market/horizon-comparison":
@@ -316,6 +324,36 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/system/update":
                 res = apply_update(restart=bool(body.get("restart", True)))
                 self._send_json(res, status=200 if res.get("ok") else 400)
+            elif parsed.path == "/api/steamdt/config":
+                raw_key = str(body.get("api_key") or "")
+                status = save_steamdt_api_key(raw_key, remove_legacy=True)
+                self._send_json({"ok": True, "steamdt": status})
+            elif parsed.path == "/api/steamdt/config/migrate":
+                status = migrate_legacy_steamdt_key()
+                self._send_json({"ok": True, "steamdt": status})
+            elif parsed.path == "/api/steamdt/config/delete":
+                status = clear_steamdt_api_key()
+                self._send_json({"ok": True, "steamdt": status})
+            elif parsed.path == "/api/steamdt/test":
+                st = get_steamdt_key_status()
+                if not st.get("configured"):
+                    self._send_json({"ok": False, "error": "尚未配置 SteamDT 密钥", "steamdt": st}, status=400)
+                else:
+                    idx = fetch_broad_market_index(refresh=True)
+                    if not idx:
+                        self._send_json(
+                            {"ok": False, "error": "SteamDT 接口未返回大盘数据，请核对密钥或网络", "steamdt": st},
+                            status=502,
+                        )
+                    else:
+                        self._send_json(
+                            {
+                                "ok": True,
+                                "index": idx.get("index"),
+                                "diff_percent": idx.get("diff_percent"),
+                                "steamdt": st,
+                            }
+                        )
             elif parsed.path == "/api/paper/mark-to-market":
                 # 只按服务器端真实行情重估；忽略前端传入的任何价格/日期
                 prices, _quote_date = _latest_real_quotes()

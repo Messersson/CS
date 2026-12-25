@@ -2010,6 +2010,54 @@ tbody tr:hover td {
   100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
 }
 
+/* ---- SteamDT Encrypted Key Vault ---- */
+
+.steamdt-key-pill {
+  cursor: pointer;
+}
+
+.steamdt-key-pill.is-encrypted {
+  border-color: rgba(16, 185, 129, 0.55);
+  color: #34d399;
+}
+
+.steamdt-key-pill.is-legacy {
+  border-color: rgba(245, 158, 11, 0.6);
+  color: #fbbf24;
+}
+
+.steamdt-key-pill.is-missing {
+  border-color: rgba(240, 75, 82, 0.5);
+  color: var(--up);
+}
+
+.steamdt-status-box {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  margin-bottom: 10px;
+}
+
+.steamdt-status-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.steamdt-status-row > span {
+  color: var(--muted);
+}
+
+.steamdt-status-row > b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
 .ap-split-legend {
   display: flex;
   flex-direction: column;

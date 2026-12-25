@@ -3604,10 +3604,122 @@ async function loadMarketOverview(refresh = false) {
   } catch (_) {}
 }
 
+function setSteamdtNotice(msg, ok = true) {
+  const el = byId("steamdtKeyNotice");
+  if (!el) return;
+  if (!msg) {
+    el.style.display = "none";
+    return;
+  }
+  el.style.display = "block";
+  el.className = `llm-form-notice ${ok ? "is-ok" : "is-err"}`;
+  el.textContent = msg;
+}
+
+function renderSteamdtKeyStatus(st) {
+  const pill = byId("steamdtKeyOpenBtn");
+  if (pill) {
+    pill.classList.remove("is-encrypted", "is-legacy", "is-missing");
+    if (!st || !st.configured) {
+      pill.textContent = "SteamDT 密钥 · 未配置";
+      pill.classList.add("is-missing");
+    } else if (st.encrypted) {
+      pill.textContent = st.source === "env" ? "SteamDT 密钥 · ENV" : "SteamDT 密钥 · 已加密";
+      pill.classList.add("is-encrypted");
+    } else {
+      pill.textContent = "SteamDT 密钥 · 待加密";
+      pill.classList.add("is-legacy");
+    }
+  }
+  if (byId("steamdtKeyStateText")) byId("steamdtKeyStateText").textContent = st?.source_label || "未配置";
+  if (byId("steamdtKeyCipherText")) byId("steamdtKeyCipherText").textContent = st?.cipher || "--";
+  if (byId("steamdtKeyMaskedText")) byId("steamdtKeyMaskedText").textContent = st?.masked || "（未保存）";
+  if (byId("steamdtKeyFpText")) byId("steamdtKeyFpText").textContent = st?.fingerprint || "--";
+  if (byId("steamdtLegacyWarn")) {
+    byId("steamdtLegacyWarn").style.display = st?.source === "legacy_file" ? "block" : "none";
+  }
+  if (byId("steamdtKeyClearBtn")) {
+    byId("steamdtKeyClearBtn").disabled = !st?.configured || st?.source === "env";
+  }
+}
+
+async function loadSteamdtKeyStatus() {
+  try {
+    const data = await fetchJson("/api/steamdt/config");
+    if (data?.steamdt) renderSteamdtKeyStatus(data.steamdt);
+  } catch (_) {}
+}
+
+function initSteamdtKeyModal() {
+  const modal = byId("steamdtKeyModal");
+  if (!modal) return;
+  byId("steamdtKeyOpenBtn")?.addEventListener("click", async () => {
+    setSteamdtNotice("");
+    if (byId("steamdtKeyInput")) byId("steamdtKeyInput").value = "";
+    modal.classList.add("is-open");
+    await loadSteamdtKeyStatus();
+  });
+  byId("closeSteamdtKeyModalBtn")?.addEventListener("click", () => {
+    if (byId("steamdtKeyInput")) byId("steamdtKeyInput").value = "";
+    modal.classList.remove("is-open");
+  });
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) {
+      if (byId("steamdtKeyInput")) byId("steamdtKeyInput").value = "";
+      modal.classList.remove("is-open");
+    }
+  });
+  byId("steamdtKeySaveBtn")?.addEventListener("click", async () => {
+    const input = byId("steamdtKeyInput");
+    const rawKey = (input?.value || "").trim();
+    if (!rawKey) return setSteamdtNotice("请先粘贴 SteamDT OpenAPI 密钥", false);
+    const { ok, data } = await postJson("/api/steamdt/config", { api_key: rawKey });
+    if (input) input.value = ""; // 立即清空输入框，不留在 DOM 内存中
+    if (ok && data?.steamdt) {
+      renderSteamdtKeyStatus(data.steamdt);
+      setSteamdtNotice(`已使用 ${data.steamdt.cipher} 加密保存（不可还原查看），指纹 ${data.steamdt.fingerprint}。`, true);
+      setStatus("SteamDT 密钥已加密保存");
+    } else {
+      setSteamdtNotice(`保存失败：${data?.error || "未知错误"}`, false);
+    }
+  });
+  byId("steamdtKeyMigrateBtn")?.addEventListener("click", async () => {
+    const { ok, data } = await postJson("/api/steamdt/config/migrate", {});
+    if (ok && data?.steamdt) {
+      renderSteamdtKeyStatus(data.steamdt);
+      setSteamdtNotice(`已迁移至 ${data.steamdt.cipher} 加密保险箱并覆写销毁旧版明文文件。`, true);
+      setStatus("SteamDT 旧明文已加密迁移");
+    } else {
+      setSteamdtNotice(`迁移失败：${data?.error || "未知错误"}`, false);
+    }
+  });
+  byId("steamdtKeyTestBtn")?.addEventListener("click", async () => {
+    setSteamdtNotice("正在通过加密密钥向 SteamDT 官方接口发起连通性测试...", true);
+    const { ok, data } = await postJson("/api/steamdt/test", {});
+    if (ok) {
+      setSteamdtNotice(`连接成功！CS2 大盘实时指数 ${data.index ?? "--"}（${data.diff_percent ?? "--"}%）。`, true);
+    } else {
+      setSteamdtNotice(`连接失败：${data?.error || "请检查密钥是否有效"}`, false);
+    }
+  });
+  byId("steamdtKeyClearBtn")?.addEventListener("click", async () => {
+    if (!confirm("确认清除本地保存的 SteamDT 密钥？清除后实时行情同步将暂停。")) return;
+    const { ok, data } = await postJson("/api/steamdt/config/delete", {});
+    if (ok && data?.steamdt) {
+      renderSteamdtKeyStatus(data.steamdt);
+      setSteamdtNotice("已覆写并清除本地密钥文件。", true);
+      setStatus("SteamDT 密钥已清除");
+    } else {
+      setSteamdtNotice(`清除失败：${data?.error || "未知错误"}`, false);
+    }
+  });
+}
+
 async function init() {
   applyTheme(state.theme);
   updateLangButton();
   wireEvents();
+  initSteamdtKeyModal();
   document.querySelectorAll("[data-mover-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       _mktMoverTab = btn.dataset.moverTab || "gainers";
@@ -3636,6 +3748,7 @@ async function init() {
     renderModelPicker();
     refreshRealPoolBadge();
     loadSystemVersion();
+    loadSteamdtKeyStatus();
     loadMarketOverview(false);
     await runForecast();
   } catch (err) {

@@ -15,6 +15,7 @@ from urllib.request import Request, urlopen
 
 from .config import DATA_DIR
 from .data import MarketRecord, split_item_id
+from .secret_store import read_steamdt_api_key_internal
 
 
 OPENAPI_BASE_URL = "https://open.steamdt.com"
@@ -33,12 +34,7 @@ class SteamDTOpenAPIError(RuntimeError):
 
 
 def steamdt_api_key() -> str | None:
-    key = os.environ.get("STEAMDT_API_KEY") or os.environ.get("STEAMDT_OPENAPI_KEY")
-    if key:
-        return key.strip().lstrip("\ufeff")
-    if API_KEY_FILE.exists():
-        return API_KEY_FILE.read_text(encoding="utf-8-sig").strip().lstrip("\ufeff") or None
-    return None
+    return read_steamdt_api_key_internal()
 
 
 def openapi_configured() -> bool:

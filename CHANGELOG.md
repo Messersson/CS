@@ -9,6 +9,17 @@
 
 ---
 
+## [1.9.0] - 2026-12-25
+
+### 新增（Added）
+- **SteamDT OpenAPI 密钥前端加密保险箱（严格只写不读）**：
+  - 新增 `src/cs_quant/secret_store.py`：使用 **`AES-256-GCM` 认证加密**（无 `cryptography` 环境自动降级为 `HMAC-SHA256-CTR`）+ 分离主密钥（`data/.steamdt_master.key` 或环境变量 `STEAMDT_MASTER_KEY`）加密保存密钥至 `data/steamdt_api_key.enc`；
+  - 后端新增 `GET/POST /api/steamdt/config`、`POST /api/steamdt/config/migrate`、`POST /api/steamdt/config/delete`、`POST /api/steamdt/test`；**不提供任何明文读取或解密接口**，仅返回掩码（`••••xxxx`）、SHA-256 指纹与配置状态；
+  - 顶部状态栏新增 **`SteamDT 密钥`** 按钮与加密保险箱弹窗：支持录入加密保存（保存后立即清空输入框）、一键迁移并覆写销毁旧版明文 `data/steamdt_api_key.txt`、连通性测试及清除；
+  - `.gitignore` 新增 `data/steamdt_api_key.enc`、`data/.steamdt_*`、`data/*.enc`，确保密文与主密钥绝不提交至 GitHub。
+
+---
+
 ## [1.8.2] - 2026-12-25
 
 ### 新增与优化（Added / Improved）

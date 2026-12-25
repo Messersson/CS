@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.8.2" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.9.0" />
   </head>
   <body>
     <!-- 顶部全局命令栏（替代占空间的侧栏） -->
@@ -77,6 +77,7 @@
       <div class="ticker-meta">
         <span class="pill pill-brand" id="itemPoolPill">真实池 -- 品</span>
         <span class="pill" id="dataSourcePill">数据源：加载中</span>
+        <button type="button" class="ver-pill steamdt-key-pill" id="steamdtKeyOpenBtn" title="加密配置 SteamDT OpenAPI 密钥（保存后不可还原查看）">SteamDT 密钥</button>
         <span class="pill" id="costPill">往返成本 -- · T+7</span>
         <span class="pill pill-brand" id="optVersionPill">闭环校准 v--</span>
         <span class="sys-ver-group" aria-label="版本与更新">
@@ -1182,6 +1183,46 @@
       </div>
     </div>
 
-    <script src="/assets/app.js?v=1.8.2"></script>
+    <!-- SteamDT 密钥加密保险箱弹窗（严格只写不读） -->
+    <div id="steamdtKeyModal" class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="SteamDT 密钥加密配置">
+      <div class="drawer-card" style="width:min(540px,100%)">
+        <div class="card-head" style="margin-bottom:10px">
+          <div>
+            <h3>SteamDT 密钥加密保险箱</h3>
+            <span class="card-sub">AES-256-GCM 认证加密 · 严格只写不读 · 保存后不可还原查看</span>
+          </div>
+          <button id="closeSteamdtKeyModalBtn" class="btn btn-ghost btn-icon" type="button">✕</button>
+        </div>
+        <div id="steamdtKeyStatusBox" class="steamdt-status-box">
+          <div class="steamdt-status-row"><span>当前状态</span><b id="steamdtKeyStateText">加载中...</b></div>
+          <div class="steamdt-status-row"><span>加密算法</span><b id="steamdtKeyCipherText">--</b></div>
+          <div class="steamdt-status-row"><span>掩码预览</span><b class="mono" id="steamdtKeyMaskedText">--</b></div>
+          <div class="steamdt-status-row"><span>SHA-256 指纹</span><b class="mono" id="steamdtKeyFpText">--</b></div>
+        </div>
+        <div id="steamdtLegacyWarn" class="llm-form-notice is-err" style="display:none">
+          检测到旧版明文文件 <code>data/steamdt_api_key.txt</code>。点击「一键加密迁移旧明文」可加密存入保险箱并覆写销毁明文文件。
+          <div style="margin-top:8px">
+            <button id="steamdtKeyMigrateBtn" class="btn btn-primary" type="button" style="height:28px;padding:0 10px;font-size:12px">一键加密迁移旧明文</button>
+          </div>
+        </div>
+        <div class="llm-form-fields" style="margin-top:10px">
+          <label class="llm-field">
+            <span>写入新 SteamDT OpenAPI 密钥</span>
+            <input id="steamdtKeyInput" class="ctrl-input" type="password" autocomplete="new-password" placeholder="粘贴 SteamDT OpenAPI Key（保存后立即清空且无法查看）" />
+            <small class="llm-field-hint">说明：因后端需向 open.steamdt.com 发送鉴权请求，密钥采用分离主密钥（<code>data/.steamdt_master.key</code> 或环境变量 <code>STEAMDT_MASTER_KEY</code>）进行 AES-256-GCM 认证加密落盘；<strong>任何接口与前端均不提供明文读取或解密功能</strong>，且密钥文件已加入 .gitignore，绝不会推送到 GitHub。</small>
+          </label>
+        </div>
+        <div id="steamdtKeyNotice" class="llm-form-notice" style="display:none"></div>
+        <div class="llm-form-actions" style="justify-content:space-between">
+          <button id="steamdtKeyClearBtn" class="btn btn-ghost" type="button">清除密钥</button>
+          <div style="display:flex;gap:8px">
+            <button id="steamdtKeyTestBtn" class="btn btn-ghost" type="button">测试连接</button>
+            <button id="steamdtKeySaveBtn" class="btn btn-primary" type="button">加密保存</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script src="/assets/app.js?v=1.9.0"></script>
   </body>
 </html>
