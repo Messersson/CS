@@ -24,6 +24,7 @@ from .ai_autopilot import (
 from .market_report import build_market_flow_report
 from .auto_optimizer import (
     backfill_ledger_from_records,
+    get_auto_opt_schedule,
     load_model_state,
     load_optimizer_history,
     run_optimization_cycle,
@@ -420,6 +421,7 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 "tracking": summary,
                 "model_state": state,
                 "optimizer_history": history,
+                "auto_opt_schedule": get_auto_opt_schedule(bucket or "real"),
             }
         )
 

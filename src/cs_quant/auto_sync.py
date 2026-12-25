@@ -17,7 +17,13 @@ import time
 from datetime import date, datetime, timezone
 from typing import Any
 
-from .auto_optimizer import get_active_direction_weights, run_optimization_cycle
+from .auto_optimizer import (
+    AUTO_OPT_INTERVAL_DAYS,
+    get_active_direction_weights,
+    get_auto_opt_schedule,
+    run_optimization_cycle,
+)
+from .forecast_tracker import sync_two_week_retention
 from .curve_microstructure import invalidate_panel_cache
 from .real_data import export_real_dataset_csv, load_real_kline_dataset
 from .steamdt import SNAPSHOT_FILE
@@ -262,27 +268,35 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
                 invalidate_panel_cache()
                 export_real_dataset_csv()
 
-        # 4) 自动闭环进化：用近 2 周到期预测 + 真实满 T+7 成交档案验证并保守更新模型权重
+        # 4) 每 2 周（14 天）自动执行一次递归自优化：平日仅同步 14 天滚动保留库，满 14 天才更新参数权重以防噪声过拟合
         opt_meta: dict[str, Any] = {}
         if not _STOP_EVENT.is_set():
-            with _LOCK:
-                _STATE["phase"] = "optimizing"
-                _STATE["current_item"] = ""
             try:
-                opt_res = run_optimization_cycle(source_bucket="real", retention_days=14)
-                st_b = opt_res.get("state") if isinstance(opt_res, dict) else None
-                tf = (st_b or {}).get("trade_feedback") or {}
-                opt_meta = {
-                    "last_opt_at": _now_iso(),
-                    "last_opt_version": opt_res.get("version") or (st_b or {}).get("version"),
-                    "last_opt_status": (st_b or {}).get("gate_status") or ("ok" if opt_res.get("ok") else "skipped"),
-                    "direction_weights": (st_b or {}).get("direction_weights") or get_active_direction_weights("real"),
-                    "trade_feedback_samples": int(tf.get("sample_count") or 0),
-                }
-            except Exception as opt_exc:
-                opt_meta = {
-                    "last_opt_status": f"error: {str(opt_exc)[:80]}",
-                }
+                sync_two_week_retention(retention_days=AUTO_OPT_INTERVAL_DAYS, prefer_real=True)
+            except Exception:
+                pass
+            sched = get_auto_opt_schedule("real")
+            opt_meta["auto_opt_schedule"] = sched
+            if sched.get("due"):
+                with _LOCK:
+                    _STATE["phase"] = "optimizing"
+                    _STATE["current_item"] = ""
+                try:
+                    opt_res = run_optimization_cycle(source_bucket="real", retention_days=AUTO_OPT_INTERVAL_DAYS)
+                    st_b = opt_res.get("state") if isinstance(opt_res, dict) else None
+                    tf = (st_b or {}).get("trade_feedback") or {}
+                    opt_meta = {
+                        "last_opt_at": _now_iso(),
+                        "last_opt_version": opt_res.get("version") or (st_b or {}).get("version"),
+                        "last_opt_status": (st_b or {}).get("gate_status") or ("ok" if opt_res.get("ok") else "skipped"),
+                        "direction_weights": (st_b or {}).get("direction_weights") or get_active_direction_weights("real"),
+                        "trade_feedback_samples": int(tf.get("sample_count") or 0),
+                        "auto_opt_schedule": get_auto_opt_schedule("real"),
+                    }
+                except Exception as opt_exc:
+                    opt_meta["last_opt_status"] = f"error: {str(opt_exc)[:80]}"
+            else:
+                opt_meta["last_opt_status"] = f"scheduled ({sched.get('remaining_label')})"
 
         _, final_summaries = load_real_kline_dataset()
         synced_today = sum(1 for s in final_summaries if s.last_date and s.last_date >= today_iso)

@@ -48,6 +48,8 @@ DEFAULT_HISTORY_FILE = DATA_DIR / "optimizer_history.jsonl"
 
 #: 单个模型至少需要这么多已到期预测，才允许调整其权重或收缩系数。
 MIN_MATURED_FOR_ADAPT = 8
+#: 递归自优化自动执行周期（严格每 2 周 / 14 天执行一次，避免短期噪声过拟合）。
+AUTO_OPT_INTERVAL_DAYS = 14
 #: 方向子模型（LR/HGB/ET）根据模拟/实盘平仓结果微调权重的最小真实 T+7 样本门槛。
 MIN_JOURNAL_TRADES_FOR_ADAPT = 20
 #: 方向子模型先验权重（与严格 5,460 样本消融验证结果一致）。
@@ -286,6 +288,7 @@ def _compute_adaptive_k(residuals: list[float], coverage: float = 0.90) -> float
 
 
 def _compute_model_weights(leaderboard: list[dict[str, Any]]) -> dict[str, float]:
+    """综合「点位误差超额(edge_vs_rw)」与「方向命中率(direction_hit - 50%)」计算贝叶斯权重。"""
     if not leaderboard:
         return {}
     raw: dict[str, float] = {}
@@ -294,9 +297,14 @@ def _compute_model_weights(leaderboard: list[dict[str, Any]]) -> dict[str, float
         n = int(row.get("matured_forecasts") or 0)
         edge = float(row.get("edge_vs_rw") or 0.0)
         t_stat = float(row.get("edge_t_stat") or 0.0)
-        # 样本量置信权重 + 相对随机漫步表现的指数得分
+        dir_hit = float(row.get("direction_hit") if row.get("direction_hit") is not None else 0.5)
+        curve_ic = float(row.get("curve_ic") or 0.0)
+        # 样本量置信权重
         conf = n / (n + 12.0)
-        adj_edge = edge * conf
+        # 联合目标：点位误差相对随机漫步表现 + 方向命中率高于 50% 的超额 + 微弱曲线排序相关
+        hit_edge = (dir_hit - 0.5) * 0.6
+        ic_edge = max(-0.04, min(0.04, curve_ic * 0.05))
+        adj_edge = (edge + hit_edge + ic_edge) * conf
         if t_stat > 2.0 and edge > 0.0:
             adj_edge += 0.02 * min(1.0, (t_stat - 2.0) / 2.0)
         # 限制指数范围避免数值溢出或单一模型垄断
@@ -305,6 +313,56 @@ def _compute_model_weights(leaderboard: list[dict[str, Any]]) -> dict[str, float
 
     total = sum(raw.values()) or 1.0
     return {mid: round(val / total, 4) for mid, val in sorted(raw.items(), key=lambda kv: -kv[1])}
+
+
+def get_auto_opt_schedule(
+    source_bucket: str = "real",
+    *,
+    state_path: Path = DEFAULT_STATE_FILE,
+    interval_days: int = AUTO_OPT_INTERVAL_DAYS,
+    now_dt: datetime | None = None,
+) -> dict[str, Any]:
+    """根据 `model_state.json` 持久化时间戳计算下次每 2 周自动递归自优化时间（重启服务不丢失计时）。"""
+    now = now_dt or datetime.now(timezone.utc)
+    bucket = get_bucket_calibration(source_bucket, state_path=state_path)
+    last_raw = bucket.get("updated_at") if isinstance(bucket, dict) else None
+    interval_sec = max(1, int(interval_days)) * 86400
+    if not last_raw:
+        return {
+            "interval_days": int(interval_days),
+            "last_auto_opt_at": None,
+            "next_auto_opt_at": now.isoformat(),
+            "due": True,
+            "remaining_seconds": 0,
+            "remaining_label": "待首次执行",
+        }
+    try:
+        last_dt = datetime.fromisoformat(str(last_raw).replace("Z", "+00:00"))
+        if last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        last_dt = now - timedelta(seconds=interval_sec)
+
+    next_dt = last_dt + timedelta(seconds=interval_sec)
+    rem_sec = max(0, int((next_dt - now).total_seconds()))
+    due = rem_sec <= 0
+    days_left = rem_sec // 86400
+    hours_left = (rem_sec % 86400) // 3600
+    if due:
+        label = "已到期，本轮自动执行"
+    elif days_left >= 1:
+        label = f"{days_left}天{hours_left}小时后"
+    else:
+        mins_left = max(1, (rem_sec % 3600) // 60)
+        label = f"{hours_left}小时{mins_left}分后"
+    return {
+        "interval_days": int(interval_days),
+        "last_auto_opt_at": last_dt.isoformat(),
+        "next_auto_opt_at": next_dt.isoformat(),
+        "due": due,
+        "remaining_seconds": rem_sec,
+        "remaining_label": label,
+    }
 
 
 def run_optimization_cycle(
@@ -392,18 +450,24 @@ def run_optimization_cycle(
                 f"{mid} 实测 90% 区间覆盖率达 {cov:.1%}（偏宽），已适度收敛 k 至 {k_overrides[mid]:.2f}。"
             )
 
-    # 对比优化前后（等权原始 MAPE vs 贝叶斯加权 MAPE）
+    # 对比优化前后（等权原始 MAPE/命中率 vs 贝叶斯加权 MAPE/命中率）
     equal_mape = mean(r["mape"] for r in leaderboard)
     weighted_mape = sum(weights.get(r["model_id"], 0.0) * r["mape"] for r in leaderboard)
+    equal_dir_hit = mean(float(r.get("direction_hit") if r.get("direction_hit") is not None else 0.5) for r in leaderboard)
+    weighted_dir_hit = sum(
+        weights.get(r["model_id"], 0.0) * float(r.get("direction_hit") if r.get("direction_hit") is not None else 0.5)
+        for r in leaderboard
+    )
     rw_mape = mean(r["rw_mape"] for r in leaderboard)
     weighted_edge = (rw_mape - weighted_mape) / rw_mape if rw_mape > 1e-9 else 0.0
 
     # 仅计算「实际带来改善」的模拟后验指标
     improvement_vs_equal = equal_mape - weighted_mape
-    if improvement_vs_equal > 0:
+    hit_gain = weighted_dir_hit - equal_dir_hit
+    if improvement_vs_equal > 0 or hit_gain > 0:
         recommendations.insert(
             0,
-            f"动态权重组合较等权平均将实测 MAPE 从 {equal_mape:.2%} 降至 {weighted_mape:.2%}（绝对改善 {improvement_vs_equal:.2%}）。",
+            f"动态权重联合优化（误差+方向命中率）：MAPE {equal_mape:.2%}→{weighted_mape:.2%}，方向命中率 {equal_dir_hit:.1%}→{weighted_dir_hit:.1%}。",
         )
 
     # 结合真实成交档案（仅 live_autopilot 且满 T+7）反哺方向子模型权重（含 70/30 验证闸门）
@@ -436,9 +500,13 @@ def run_optimization_cycle(
     new_version = prev_version + (1 if (gate_status == "accepted" or trade_feedback.get("applied")) else 0)
     if new_version == 0:
         new_version = 1
+    now_iso = _now_iso()
+    next_auto_dt = (datetime.now(timezone.utc) + timedelta(days=AUTO_OPT_INTERVAL_DAYS)).isoformat()
     bucket_state = {
         "version": new_version,
-        "updated_at": _now_iso(),
+        "updated_at": now_iso,
+        "auto_opt_interval_days": AUTO_OPT_INTERVAL_DAYS,
+        "next_auto_opt_at": next_auto_dt,
         "source_bucket": source_bucket,
         "gate_status": gate_status,
         "matured_forecasts": summary["matured_forecasts"],
@@ -446,6 +514,8 @@ def run_optimization_cycle(
         "target_coverage": target_coverage,
         "equal_mape": round(equal_mape, 5),
         "weighted_mape": round(weighted_mape, 5),
+        "equal_direction_hit": round(equal_dir_hit, 4),
+        "weighted_direction_hit": round(weighted_dir_hit, 4),
         "rw_mape": round(rw_mape, 5),
         "weighted_edge_vs_rw": round(weighted_edge, 5),
         "overall_coverage_rate": summary["overall_coverage_rate"],

@@ -101,3 +101,33 @@ def test_get_active_direction_weights_persistence(tmp_path: Path) -> None:
     )
     loaded = get_active_direction_weights("real", state_path=sp)
     assert loaded == {"lr": 0.3, "hgb": 0.3, "et": 0.4}
+
+
+def test_biweekly_schedule_and_hit_rate_weights(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+    from cs_quant.auto_optimizer import _compute_model_weights, get_auto_opt_schedule
+
+    sp = tmp_path / "model_state.json"
+    now = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+    # 从未运行 -> 立即到期
+    assert get_auto_opt_schedule("real", state_path=sp, now_dt=now)["due"] is True
+
+    # 3 天前刚跑过 -> 未满 14 天，不可触发
+    save_model_state({"buckets": {"real": {"updated_at": (now - timedelta(days=3)).isoformat()}}}, sp)
+    s_wait = get_auto_opt_schedule("real", state_path=sp, now_dt=now)
+    assert s_wait["due"] is False
+    assert "11天" in s_wait["remaining_label"]
+
+    # 15 天前跑过 -> 满 14 天，自动触发
+    save_model_state({"buckets": {"real": {"updated_at": (now - timedelta(days=15)).isoformat()}}}, sp)
+    assert get_auto_opt_schedule("real", state_path=sp, now_dt=now)["due"] is True
+
+    # 误差相同时，方向命中率更高的模型必须获得更高权重
+    w = _compute_model_weights(
+        [
+            {"model_id": "high_hit", "matured_forecasts": 40, "edge_vs_rw": 0.0, "edge_t_stat": 0.5, "direction_hit": 0.68, "curve_ic": 0.1},
+            {"model_id": "low_hit", "matured_forecasts": 40, "edge_vs_rw": 0.0, "edge_t_stat": 0.5, "direction_hit": 0.38, "curve_ic": -0.05},
+        ]
+    )
+    assert w["high_hit"] > w["low_hit"]
+

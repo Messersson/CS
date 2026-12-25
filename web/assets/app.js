@@ -1456,16 +1456,20 @@ async function loadTracker() {
         : "0 / 20 笔 (积累中)";
     }
     if (byId("tkGateStatus")) {
+      const sched = d.auto_opt_schedule || {};
       const gs = cal.gate_status;
-      byId("tkGateStatus").textContent = gs === "accepted"
-        ? "已验证采纳 ✓"
+      const prefix = gs === "accepted"
+        ? "已采纳✓"
         : gs === "kept_previous"
-          ? "已拦截退化·保留旧版"
-          : "每30m自动检查";
+          ? "已拦截退化"
+          : "每2周自动";
+      byId("tkGateStatus").textContent = sched.remaining_label
+        ? `${prefix} · ${sched.remaining_label}`
+        : prefix;
     }
     byId("trackerOptVersion").textContent = cal.version
-      ? `分桶 ${bKey} · v${cal.version} · 加权精度 ${percent(1 - cal.weighted_mape)} (误差 ${percent(cal.weighted_mape)})`
-      : `分桶 ${bKey} · 待运行优化`;
+      ? `分桶 ${bKey} · v${cal.version} · 加权精度 ${percent(1 - cal.weighted_mape)} · 方向命中率 ${cal.weighted_direction_hit != null ? percent(cal.weighted_direction_hit, 1) : "--"} · 每14天自动运行`
+      : `分桶 ${bKey} · 待运行优化（每14天自动运行）`;
 
     const wMap = cal.model_weights || {};
     const sMap = cal.shrink_overrides || {};
