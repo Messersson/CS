@@ -732,3 +732,10 @@ def backfill_ledger_from_records(
         "real_bars_kept": retention_sync["real_market"]["kept_bars"],
         "forecast_curves_kept": retention_sync["forecast_ledger"]["kept"],
     }
+
+
+# 并发安全：防止后台 14 天自动优化与前端手动触发并发写 model_state.json
+from .security import locked_state as _locked_state  # noqa: E402
+
+save_model_state = _locked_state(save_model_state)
+run_optimization_cycle = _locked_state(run_optimization_cycle)

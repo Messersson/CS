@@ -12,6 +12,7 @@ from .costs import DEFAULT_COST_MODEL, CostModel, describe_cost_presets, get_cos
 from .gpt_forecast import GPTForecastError, gpt_forecast_item
 from .data import group_by_item, load_market_data
 from . import __version__
+from .security import api_token, check_write_access
 from .updater import apply_update, check_for_updates, get_local_version_info
 from .ai_autopilot import (
     build_autopilot_snapshot,
@@ -151,7 +152,14 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         try:
             if parsed.path == "/api/health":
-                self._send_json({"ok": True, "service": "cs-skin-quant", "version": __version__})
+                self._send_json(
+                    {
+                        "ok": True,
+                        "service": "cs-skin-quant",
+                        "version": __version__,
+                        "write_auth_required": bool(api_token()),
+                    }
+                )
             elif parsed.path == "/api/system/version":
                 self._send_json(get_local_version_info())
             elif parsed.path == "/api/system/check-update":
@@ -255,6 +263,10 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        allowed, deny_status, deny_msg = check_write_access(self.headers)
+        if not allowed:
+            self._send_json({"error": deny_msg}, status=deny_status)
+            return
         try:
             body = self._read_json_body()
             if parsed.path == "/api/paper/order":
@@ -664,6 +676,12 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Missing item"}, status=400)
             return
         self._send_json({"snapshot": snapshot_to_json(fetch_snapshot(item))})
+
+    def end_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "same-origin")
+        super().end_headers()
 
     def _send_json(self, payload: object, status: int = 200) -> None:
         body = _json_bytes(payload)

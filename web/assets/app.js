@@ -195,12 +195,22 @@ async function fetchJson(url) {
   return payload;
 }
 
-async function postJson(url, body) {
+async function postJson(url, body, _retried = false) {
+  const headers = { "Content-Type": "application/json" };
+  const tok = localStorage.getItem("cq_api_token");
+  if (tok) headers["X-API-Token"] = tok;
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(body || {}),
   });
+  if (res.status === 401 && !_retried) {
+    const input = window.prompt("服务器已启用写接口保护，请输入 API Token：");
+    if (input) {
+      localStorage.setItem("cq_api_token", input.trim());
+      return postJson(url, body, true);
+    }
+  }
   const data = await res.json().catch(() => ({}));
   return { ok: res.ok, status: res.status, data };
 }

@@ -2022,3 +2022,11 @@ def step_autopilot_live(
         for iid, sc in sorted(scores.items(), key=lambda kv: float(kv[1]["edge"]), reverse=True)[:10]
     ]
     return snap
+
+
+# 并发安全：托管账户为「读-改-写」JSON，统一进程内重入锁，避免手动调仓/盯市/重置并发覆盖
+from .security import locked_state as _locked_state  # noqa: E402
+
+step_autopilot_live = _locked_state(step_autopilot_live)
+mark_autopilot_live = _locked_state(mark_autopilot_live)
+reset_autopilot_account = _locked_state(reset_autopilot_account)

@@ -505,3 +505,11 @@ def mark_to_market(
         hist.append(point)
     save_account(account, ledger_path)
     return account_snapshot(account, prices, as_of=today)
+
+
+# 并发安全：账本为「读-改-写」JSON，统一进程内重入锁，避免并发下单/估值/重置互相覆盖
+from .security import locked_state as _locked_state  # noqa: E402
+
+place_paper_order = _locked_state(place_paper_order)
+mark_to_market = _locked_state(mark_to_market)
+reset_account = _locked_state(reset_account)
