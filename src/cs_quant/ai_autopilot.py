@@ -42,6 +42,7 @@ DEFAULT_AUTOPILOT_FILE = DATA_DIR / "ai_autopilot_account.json"
 DEFAULT_WITHDRAW_RATES: dict[str, float] = {
     "buff": 0.01,
     "buff_withdraw": 0.01,
+    "auto_best": 0.0,
     "youpin": 0.01,
     "csfloat": 0.025,
     "c5": 0.01,
@@ -50,6 +51,7 @@ DEFAULT_WITHDRAW_RATES: dict[str, float] = {
 }
 
 PLATFORM_NOTES: dict[str, str] = {
+    "auto_best": "自动择优低费率（买入 0% · 卖出 2.0%）",
     "buff": "场内 2.5% · 提现 1.0%",
     "buff_withdraw": "场内 2.5% · 提现 1.0%",
     "youpin": "场内 2.0% · 提现 1.0%",
@@ -60,6 +62,7 @@ PLATFORM_NOTES: dict[str, str] = {
 }
 
 PLATFORM_DISPLAY_NAMES: dict[str, str] = {
+    "auto_best": "自动择优低费率 (2.0%)",
     "buff": "网易 BUFF",
     "buff_withdraw": "网易 BUFF (含提现)",
     "youpin": "悠悠有品",
@@ -157,7 +160,7 @@ class AutopilotConfig:
         if engine not in {"direction_stack", "wyckoff_panel", "blend"}:
             engine = "direction_stack"
         sizing = str(self.sizing_mode or "inverse_vol").strip().lower()
-        if sizing not in {"inverse_vol", "equal"}:
+        if sizing not in {"inverse_vol", "equal", "max_return"}:
             sizing = "inverse_vol"
         focus = str(self.focus or "gun_glove_core").strip().lower()
         if focus not in {"all", "gun_glove_core", "tier_1000", "tier_100", "tier_10", "gun", "glove", "knife", "case"}:
@@ -166,7 +169,18 @@ class AutopilotConfig:
         if cost_mode not in {"fee_only", "conservative"}:
             cost_mode = "fee_only"
         horizon = max(3, min(30, int(self.horizon)))
-        base_cm = get_cost_preset(self.platform)
+        raw_plat = str(self.platform or "buff").strip().lower()
+        if raw_plat == "auto_best":
+            base_cm = CostModel(
+                platform="auto_best",
+                fee_rate=0.02,
+                withdraw_fee_rate=0.0,
+                half_spread=0.0,
+                slippage=0.0,
+                trade_lock_days=7,
+            )
+        else:
+            base_cm = get_cost_preset(raw_plat)
         eff_fee = (
             max(0.0, min(0.30, float(self.fee_rate)))
             if self.fee_rate is not None
@@ -190,8 +204,8 @@ class AutopilotConfig:
             lookback_days=max(14, min(260, int(self.lookback_days))),
             rebalance_every=max(1, min(14, int(self.rebalance_every))),
             refit_every=max(5, min(45, int(self.refit_every))),
-            max_positions=max(1, min(20, int(self.max_positions))),
-            max_single_weight=max(0.05, min(0.50, float(self.max_single_weight))),
+            max_positions=max(1, min(50, int(self.max_positions))),
+            max_single_weight=max(0.05, min(1.0, float(self.max_single_weight))),
             cash_reserve=max(0.0, min(0.60, float(self.cash_reserve))),
             buy_threshold=max(0.01, min(0.30, float(self.buy_threshold))),
             stop_loss=max(0.02, min(0.40, float(self.stop_loss))),
@@ -211,7 +225,19 @@ def _resolve_cost_models(cfg: AutopilotConfig) -> tuple[CostModel, CostModel, fl
       - 卖出仅扣平台交易手续费（不重复扣提现费）；
       - 提现手续费仅在资金离开平台时扣除一次。
     """
-    base = get_cost_preset(cfg.platform)
+    raw_plat = str(cfg.platform or "buff").strip().lower()
+    if raw_plat == "auto_best":
+        # 自动择优主流低费率平台（买入 0% / 卖出最低 2.0% 悠悠有品口径）
+        base = CostModel(
+            platform="auto_best",
+            fee_rate=0.02,
+            withdraw_fee_rate=0.0,
+            half_spread=0.0,
+            slippage=0.0,
+            trade_lock_days=7,
+        )
+    else:
+        base = get_cost_preset(raw_plat)
     eff_fee = cfg.fee_rate if cfg.fee_rate is not None else base.fee_rate
     eff_withdraw = (
         cfg.withdraw_fee_rate
@@ -1322,21 +1348,43 @@ def _run_simulation_core(
                 and float(sc["edge"]) >= cfg.buy_threshold
                 and item_matches_focus(iid, float(close_map.get(iid, 0.0)), cfg.focus)
             ]
-            candidates.sort(key=lambda kv: float(kv[1]["edge"]) / max(float(kv[1]["vol"]), 0.01), reverse=True)
+            if cfg.sizing_mode == "max_return":
+                # 收益最大化：优先按「预期净收益 × 置信优势」排序并集中买满可用资金（剩余零头顺延买次优）
+                candidates.sort(
+                    key=lambda kv: (
+                        max(0.0, cm.net_return(float(kv[1]["exp_ret"]), cfg.horizon)) * max(0.05, float(kv[1]["edge"])),
+                        float(kv[1]["edge"]),
+                    ),
+                    reverse=True,
+                )
+            else:
+                candidates.sort(key=lambda kv: float(kv[1]["edge"]) / max(float(kv[1]["vol"]), 0.01), reverse=True)
             for iid, sc in candidates[:4]:
                 top_signals_note.append(f"{iid} (P={float(sc['p_up'])*100:.0f}%, {sc['driver']})")
 
             chosen = candidates[:slots_free]
             if chosen and investable_cash >= cfg.min_order_notional:
-                raw_weights = []
-                for _, sc in chosen:
-                    if cfg.sizing_mode == "equal":
-                        raw_weights.append(1.0)
-                    else:
-                        raw_weights.append(max(0.01, float(sc["edge"])) / max(float(sc["vol"]), 0.01))
-                w_sum = sum(raw_weights) or 1.0
-                for (iid, sc), rw in zip(chosen, raw_weights):
-                    target = min(equity * cfg.max_single_weight, investable_cash * (rw / w_sum))
+                if cfg.sizing_mode == "max_return":
+                    sim_targets = []
+                    rem_cash = investable_cash
+                    for iid, sc in chosen:
+                        if rem_cash < cfg.min_order_notional:
+                            break
+                        t_amt = min(equity * cfg.max_single_weight, rem_cash)
+                        if t_amt >= cfg.min_order_notional:
+                            sim_targets.append((iid, sc, t_amt))
+                            rem_cash -= t_amt
+                else:
+                    raw_weights = [
+                        1.0 if cfg.sizing_mode == "equal" else max(0.01, float(sc["edge"])) / max(float(sc["vol"]), 0.01)
+                        for _, sc in chosen
+                    ]
+                    w_sum = sum(raw_weights) or 1.0
+                    sim_targets = [
+                        (iid, sc, min(equity * cfg.max_single_weight, investable_cash * (rw / w_sum)))
+                        for (iid, sc), rw in zip(chosen, raw_weights)
+                    ]
+                for iid, sc, target in sim_targets:
                     if target >= cfg.min_order_notional:
                         pending_buys.append(
                             {
@@ -1344,7 +1392,7 @@ def _run_simulation_core(
                                 "signal_date": d.isoformat(),
                                 "budget": target,
                                 "p_up": sc["p_up"],
-                                "reason": f"P(UP)={float(sc['p_up'])*100:.1f}% · {sc['driver']}",
+                                "reason": f"{'[最大收益] ' if cfg.sizing_mode == 'max_return' else ''}P(UP)={float(sc['p_up'])*100:.1f}% · {sc['driver']}",
                                 "analysis": {
                                     "p_up": sc["p_up"],
                                     "p_lr": sc.get("p_lr"),
@@ -1356,6 +1404,7 @@ def _run_simulation_core(
                                     "driver": sc["driver"],
                                     "confidence_threshold": cfg.buy_threshold,
                                     "sizing_mode": cfg.sizing_mode,
+                                    "platform": cm.platform,
                                     "target_budget": round(target, 2),
                                     "portfolio_weight_pct": round(target / max(equity, 1e-6), 4),
                                     "cash_before": round(cash, 2),
@@ -1980,22 +2029,46 @@ def step_autopilot_live(
             and close_map.get(iid, 0.0) > 0
             and item_matches_focus(iid, float(close_map.get(iid, 0.0)), cfg.focus)
         ]
-        candidates.sort(key=lambda kv: float(kv[1]["edge"]) / max(float(kv[1]["vol"]), 0.01), reverse=True)
+        if cfg.sizing_mode == "max_return":
+            candidates.sort(
+                key=lambda kv: (
+                    max(0.0, cm.net_return(float(kv[1]["exp_ret"]), cfg.horizon)) * max(0.05, float(kv[1]["edge"])),
+                    float(kv[1]["edge"]),
+                ),
+                reverse=True,
+            )
+        else:
+            candidates.sort(key=lambda kv: float(kv[1]["edge"]) / max(float(kv[1]["vol"]), 0.01), reverse=True)
         for iid, sc in candidates[:4]:
             top_signals_note.append(f"{iid} (P={float(sc['p_up'])*100:.0f}%, {sc['driver']})")
 
         chosen = candidates[:slots_free]
         if chosen and investable_cash >= cfg.min_order_notional:
-            raw_weights = [
-                1.0 if cfg.sizing_mode == "equal" else max(0.01, float(sc["edge"])) / max(float(sc["vol"]), 0.01)
-                for _, sc in chosen
-            ]
-            w_sum = sum(raw_weights) or 1.0
-            for (iid, sc), rw in zip(chosen, raw_weights):
+            if cfg.sizing_mode == "max_return":
+                plan_targets = []
+                rem_cash = investable_cash
+                for iid, sc in chosen:
+                    if rem_cash < cfg.min_order_notional:
+                        break
+                    t_amt = min(equity * cfg.max_single_weight, rem_cash)
+                    if t_amt >= cfg.min_order_notional:
+                        plan_targets.append((iid, sc, t_amt))
+                        rem_cash -= t_amt
+            else:
+                raw_weights = [
+                    1.0 if cfg.sizing_mode == "equal" else max(0.01, float(sc["edge"])) / max(float(sc["vol"]), 0.01)
+                    for _, sc in chosen
+                ]
+                w_sum = sum(raw_weights) or 1.0
+                plan_targets = [
+                    (iid, sc, min(equity * cfg.max_single_weight, investable_cash * (rw / w_sum)))
+                    for (iid, sc), rw in zip(chosen, raw_weights)
+                ]
+            for iid, sc, planned_target in plan_targets:
                 raw_px = float(close_map[iid])
                 exec_px = raw_px * cm.buy_cost_multiplier
                 cash_before = float(account["cash"])
-                target = min(equity * cfg.max_single_weight, investable_cash * (rw / w_sum), cash_before)
+                target = min(planned_target, cash_before)
                 qty = math.floor(target / exec_px) if exec_px > 0 else 0
                 if qty < 1 or qty * exec_px < cfg.min_order_notional:
                     continue

@@ -606,6 +606,7 @@
               </div>
               <button id="apRunSimBtn" class="btn btn-primary" type="button" style="display:none">运行历史研究回测</button>
               <button id="apStepLiveBtn" class="btn btn-primary" type="button">执行今日 AI 调仓</button>
+              <button id="apMaxReturnPresetBtn" class="btn btn-ghost" type="button" title="自动设为：不限平台最低费率(2.0%) · 全501品池 · 收益最大化满仓分配 · 不限单品件数上限 · 0%现金缓冲">⚡ 收益最大化预设</button>
               <button id="apMarkLiveBtn" class="btn btn-ghost" type="button">按最新行情盯市</button>
               <button id="apResetLiveBtn" class="btn btn-ghost" type="button">从今日新建空账户</button>
             </div>
@@ -651,7 +652,8 @@
             </label>
             <label><span>交易平台</span>
               <select id="apPlatform" class="ctrl-select">
-                <option value="buff">BUFF (2.5%+提1%)</option>
+                <option value="auto_best">自动择优低费率 (2.0%·不限平台)</option>
+                <option value="buff" selected>BUFF (2.5%+提1%)</option>
                 <option value="buff_withdraw">BUFF 提现版</option>
                 <option value="youpin">悠悠有品 (2%+提1%)</option>
                 <option value="csfloat">CSFloat (2%+提2.5%)</option>
@@ -664,8 +666,8 @@
             <label title="余额提现至支付宝/银行卡的手续费率（场内换仓不重复扣，仅结算提现时扣一次）"><span>提现费%</span><input id="apWithdrawRate" class="ctrl-input" type="number" value="1.0" min="0" max="20" step="0.1" style="width:66px" /></label>
             <label><span>盈利口径</span>
               <select id="apPnlBasis" class="ctrl-select">
-                <option value="cash_out" selected>提现到手(扣全费)</option>
-                <option value="in_platform">场内滚存(无提现费)</option>
+                <option value="in_platform" selected>场内滚存(仅卖出费)</option>
+                <option value="cash_out">提现到手(扣一次性提现)</option>
               </select>
             </label>
             <label><span>演练窗口</span>
@@ -692,14 +694,15 @@
                 <option value="7" selected>每周</option>
               </select>
             </label>
-            <label><span>最大持仓</span><input id="apMaxPos" class="ctrl-input" type="number" value="5" min="1" max="20" style="width:62px" /></label>
-            <label><span>单品上限%</span><input id="apMaxWeight" class="ctrl-input" type="number" value="20" min="5" max="50" style="width:68px" /></label>
-            <label title="BUFF往返成本4.81%+T+7，建议阈值≥0.12过滤低把握磨损单"><span>置信阈值</span><input id="apThreshold" class="ctrl-input" type="number" value="0.12" min="0.01" max="0.25" step="0.01" style="width:68px" /></label>
+            <label><span>最大持仓</span><input id="apMaxPos" class="ctrl-input" type="number" value="5" min="1" max="50" style="width:62px" /></label>
+            <label><span>单品上限%</span><input id="apMaxWeight" class="ctrl-input" type="number" value="20" min="5" max="100" style="width:68px" /></label>
+            <label title="默认0.12过滤低把握磨损单；追求更激进可调低"><span>置信阈值</span><input id="apThreshold" class="ctrl-input" type="number" value="0.12" min="0.01" max="0.25" step="0.01" style="width:68px" /></label>
             <label><span>止盈%</span><input id="apTakeProfit" class="ctrl-input" type="number" value="15" min="3" max="60" style="width:60px" /></label>
             <label><span>止损%</span><input id="apStopLoss" class="ctrl-input" type="number" value="10" min="2" max="40" style="width:60px" /></label>
             <label><span>分配方式</span>
               <select id="apSizing" class="ctrl-select">
                 <option value="inverse_vol" selected>置信度÷波动率</option>
+                <option value="max_return">收益最大化 (集中满仓)</option>
                 <option value="equal">等权分配</option>
               </select>
             </label>

@@ -2089,6 +2089,7 @@ const AP_REASON_LABELS = {
 };
 
 const AP_PLATFORM_FEE_DEFAULTS = {
+  auto_best: { fee: 2.0, withdraw: 0.0 },
   buff: { fee: 2.5, withdraw: 1.0 },
   buff_withdraw: { fee: 2.5, withdraw: 1.0 },
   youpin: { fee: 2.0, withdraw: 1.0 },
@@ -2122,6 +2123,7 @@ function readAutopilotConfig(initialCapital) {
     take_profit: Number(byId("apTakeProfit")?.value || 15) / 100,
     stop_loss: Number(byId("apStopLoss")?.value || 10) / 100,
     sizing_mode: byId("apSizing")?.value || "inverse_vol",
+    cash_reserve: (byId("apSizing")?.value || "inverse_vol") === "max_return" ? 0.0 : 0.10,
   };
 }
 
@@ -2941,6 +2943,21 @@ function wireEvents() {
   });
   byId("apRunSimBtn")?.addEventListener("click", runAutopilotSimulation);
   byId("apStepLiveBtn")?.addEventListener("click", stepAutopilotLive);
+  byId("apMaxReturnPresetBtn")?.addEventListener("click", () => {
+    if (byId("apPlatform")) byId("apPlatform").value = "auto_best";
+    syncAutopilotPlatformFees();
+    if (byId("apFocus")) byId("apFocus").value = "all";
+    if (byId("apPnlBasis")) byId("apPnlBasis").value = "in_platform";
+    if (byId("apMaxPos")) byId("apMaxPos").value = "50";
+    if (byId("apMaxWeight")) byId("apMaxWeight").value = "100";
+    if (byId("apSizing")) byId("apSizing").value = "max_return";
+    if (byId("apThreshold")) byId("apThreshold").value = "0.08";
+    renderBanner("apVerdict", "已切换「收益最大化（无限制）」预设", [
+      "不限平台（自动择优低费率 2.0%）、不限品类（全 501 品池）、不限件数与单品上限（100% 满仓最优标的）、0% 现金缓冲。",
+      "点击「从今日新建空账户」或「运行历史研究回测」即可按最大收益模式执行；注意集中满仓会同时放大 T+7 锁定期间的回撤波动。",
+    ]);
+    if (state.autopilotData) renderAutopilot(state.autopilotData, state.autopilotMode);
+  });
   byId("apMarkLiveBtn")?.addEventListener("click", markAutopilotLive);
   byId("apResetLiveBtn")?.addEventListener("click", resetAutopilotLive);
   byId("apJournalRefreshBtn")?.addEventListener("click", loadAutopilotJournal);

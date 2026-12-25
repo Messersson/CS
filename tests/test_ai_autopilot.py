@@ -460,3 +460,26 @@ def test_trade_journal_persistence_and_export(tmp_path: Path) -> None:
     assert len(jsonl_text.strip().splitlines()) == 2
 
 
+
+
+def test_max_return_unrestricted_config_and_auto_best_platform() -> None:
+    from cs_quant.ai_autopilot import AutopilotConfig, _resolve_cost_models
+
+    cfg = AutopilotConfig(
+        initial_capital=10_000.0,
+        platform="auto_best",
+        focus="all",
+        max_positions=50,
+        max_single_weight=1.0,
+        cash_reserve=0.0,
+        sizing_mode="max_return",
+    ).normalized()
+    assert cfg.platform == "auto_best"
+    assert cfg.max_positions == 50
+    assert cfg.max_single_weight == 1.0
+    assert cfg.cash_reserve == 0.0
+    assert cfg.sizing_mode == "max_return"
+    t_cm, _, w = _resolve_cost_models(cfg)
+    assert t_cm.buy_cost_multiplier == 1.0
+    assert t_cm.fee_rate == 0.02
+    assert w == 0.0
