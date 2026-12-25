@@ -161,6 +161,12 @@ def invalidate_panel_cache() -> None:
     global _PANEL_CACHE_MEM
     _PANEL_CACHE.clear()
     _PANEL_CACHE_MEM = None
+    try:
+        from .real_data import invalidate_real_dataset_cache
+
+        invalidate_real_dataset_cache()
+    except Exception:
+        pass
 
 
 def get_real_panel_context() -> dict[str, Any]:

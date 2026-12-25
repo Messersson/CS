@@ -348,10 +348,40 @@ def available_items(
     *,
     query: str = "",
     include_remote: bool = False,
-    limit: int = 250,
+    real_only: bool = False,
+    limit: int = 600,
 ) -> list[dict[str, object]]:
-    local = list_items(_load_market_data_cached(data_file))
-    local_by_id = {str(item["item_id"]): dict(item) for item in local}
+    from .real_data import get_chinese_name_map, load_real_kline_dataset
+
+    grouped_real, real_summaries = load_real_kline_dataset()
+    real_by_id: dict[str, dict[str, object]] = {}
+    for s in real_summaries:
+        real_by_id[s.item_id] = {
+            "item_id": s.item_id,
+            "market_hash_name": s.item_id,
+            "latest_price": s.last_close,
+            "last_date": s.last_date,
+            "history_points": s.rows,
+            "local_history": True,
+            "is_real": True,
+            "source": "steamdt_real",
+        }
+
+    if real_only and real_by_id:
+        local_by_id = real_by_id
+    else:
+        local = list_items(_load_market_data_cached(data_file))
+        local_by_id = {str(item["item_id"]): dict(item) for item in local}
+        for iid, r_item in real_by_id.items():
+            merged = dict(local_by_id.get(iid) or {})
+            merged.update(r_item)
+            local_by_id[iid] = merged
+
+    zh_map = get_chinese_name_map(list(local_by_id.keys()))
+    for iid, item in local_by_id.items():
+        if iid in zh_map:
+            item["display_name"] = zh_map[iid]
+
     catalog = list(local_by_id.values())
     if include_remote:
         try:
@@ -380,11 +410,12 @@ def available_items(
         ]
     catalog.sort(
         key=lambda item: (
+            0 if item.get("is_real") else 1,
             0 if item.get("history_points") else 1,
             str(item.get("item_id") or "").casefold(),
         )
     )
-    return catalog[: max(1, min(int(limit), 500))]
+    return catalog[: max(1, min(int(limit), 800))]
 
 
 def model_catalog() -> list[dict[str, object]]:

@@ -640,15 +640,16 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
             if recs and len(recs) >= 300 and recs[-1].date.isoformat() >= today_iso:
                 continue
             try:
+                is_new = item not in existing_grouped
                 rows = load_item_kline(item, kline_type=2, refresh=False)
                 if rows:
                     updated_daily += 1
-                    # 每 10 个新标的立即刷新缓存，让所有页面实时可用
-                    if updated_daily % 10 == 0:
-                        invalidate_panel_cache()
-                        g_now, _ = load_real_kline_dataset()
+                    if is_new:
                         with _LOCK:
-                            _STATE["pool_count"] = len(g_now)
+                            _STATE["pool_count"] = int(_STATE.get("pool_count") or 0) + 1
+                    # 每 50 个新标的刷新一次面板缓存，避免高频抖动拖慢前端排行与预测
+                    if updated_daily % 50 == 0:
+                        invalidate_panel_cache()
             except Exception as exc:
                 failed_daily += 1
                 with _LOCK:

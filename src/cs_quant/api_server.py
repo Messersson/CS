@@ -519,14 +519,16 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         params = parse_qs(query)
         search = unquote(params.get("q", [""])[0]).strip()
         remote = params.get("remote", ["0"])[0].lower() in {"1", "true", "yes", "on"}
-        limit = max(1, min(int(params.get("limit", [550])[0]), 800))
+        include_syn = params.get("include_synthetic", ["0"])[0].lower() in {"1", "true", "yes", "on"}
+        limit = max(1, min(int(params.get("limit", [600])[0]), 800))
         items = available_items(
             DEFAULT_DATA_FILE,
             query=search,
             include_remote=remote,
+            real_only=not include_syn,
             limit=limit,
         )
-        self._send_json({"items": items, "count": len(items), "remote": remote, "query": search})
+        self._send_json({"items": items, "count": len(items), "remote": remote, "query": search, "real_only": not include_syn})
 
     def _handle_forecast(self, query: str) -> None:
         params = parse_qs(query)
@@ -667,12 +669,14 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         focus = params.get("focus", ["all"])[0].strip().lower() or "all"
         limit = max(1, min(1000, int(params.get("limit", [600])[0])))
         include_withdraw = params.get("include_withdraw", ["1"])[0] in {"1", "true", "yes", "on"}
+        force_refresh = params.get("force", ["0"])[0] in {"1", "true", "yes", "on"}
         ranking_dict = build_real_buy_ranking(
             horizon=horizon,
             cost_model=cost,
             focus=focus,
             limit=limit,
             include_withdraw=include_withdraw,
+            force_refresh=force_refresh,
         )
         self._send_json({"ranking": ranking_dict})
 

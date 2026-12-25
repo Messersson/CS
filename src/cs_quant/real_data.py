@@ -12,7 +12,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -132,19 +134,76 @@ def _load_known_item_names() -> dict[str, str]:
     return mapping
 
 
+_WEAR_ZH_MAP: dict[str, str] = {
+    "Factory New": "崭新出厂",
+    "Minimal Wear": "略有磨损",
+    "Field-Tested": "久经沙场",
+    "Well-Worn": "破损不堪",
+    "Battle-Scarred": "战痕累累",
+}
+
+_BASE_SKIN_ZH_CACHE: dict[str, str] | None = None
+
+
+def _get_base_skin_zh_map(zh_map: dict[str, str]) -> dict[str, str]:
+    """从官方字典构建 `{无磨损英文基础名: 无磨损中文基础名}` 映射，供样例/无★前缀条目兜底翻译。"""
+    global _BASE_SKIN_ZH_CACHE
+    if _BASE_SKIN_ZH_CACHE is not None:
+        return _BASE_SKIN_ZH_CACHE
+    base: dict[str, str] = {}
+    for mhn, dn in zh_map.items():
+        if " (" in mhn and mhn.endswith(")") and " (" in dn and dn.endswith(")"):
+            en_base = mhn.rsplit(" (", 1)[0]
+            zh_base = dn.rsplit(" (", 1)[0]
+            if en_base not in base:
+                base[en_base] = zh_base
+            if en_base.startswith("★ ") and en_base[2:] not in base:
+                base[en_base[2:]] = zh_base
+    _BASE_SKIN_ZH_CACHE = base
+    return base
+
+
+def _resolve_zh_name(
+    iid: str,
+    zh_map: dict[str, str],
+    base_map: dict[str, str],
+) -> str | None:
+    if iid in zh_map:
+        return zh_map[iid]
+    norm = iid.replace("–", "-").replace("—", "-").replace("’", "'")
+    if norm in zh_map:
+        return zh_map[norm]
+    if f"★ {norm}" in zh_map:
+        return zh_map[f"★ {norm}"]
+    if " (" in norm and norm.endswith(")"):
+        en_base, wear_part = norm.rsplit(" (", 1)
+        wear_en = wear_part[:-1]
+        wear_zh = _WEAR_ZH_MAP.get(wear_en)
+        zh_base = base_map.get(en_base) or base_map.get(f"★ {en_base}")
+        if zh_base and wear_zh:
+            return f"{zh_base} ({wear_zh})"
+    return None
+
+
 def get_chinese_name_map(
     item_ids: list[str] | None = None,
     *,
     query: str = "",
     limit: int = 500,
 ) -> dict[str, str]:
-    """返回 `{market_hash_name: 官方中文名}` 映射表（优先按 item_ids 精确提取，默认返回本地活跃标的）。"""
+    """返回 `{market_hash_name: 官方中文名}` 映射表（优先按 item_ids 精确提取，含★前缀与磨损兜底）。"""
     _, zh_map = _ensure_item_caches()
     if item_ids is not None:
-        return {iid: zh_map[iid] for iid in item_ids if iid in zh_map}
+        base_map = _get_base_skin_zh_map(zh_map)
+        out: dict[str, str] = {}
+        for iid in item_ids:
+            zh = _resolve_zh_name(iid, zh_map, base_map)
+            if zh:
+                out[iid] = zh
+        return out
     q = query.strip().lower()
     if q:
-        out: dict[str, str] = {}
+        out = {}
         for mhn, dn in zh_map.items():
             if q in mhn.lower() or q in dn.lower():
                 out[mhn] = dn
@@ -155,11 +214,74 @@ def get_chinese_name_map(
     return dict(zh_map) if len(zh_map) <= limit else {}
 
 
-def _load_hourly_by_slug(hourly_dir: Path = HOURLY_CACHE_DIR) -> dict[str, list[dict[str, Any]]]:
-    out: dict[str, list[dict[str, Any]]] = {}
+_REAL_DATA_LOCK = threading.RLock()
+_KLINE_FILE_CACHE: dict[str, tuple[int, int, str, int, list[dict[str, Any]]]] = {}
+_HOURLY_MICRO_CACHE: dict[str, tuple[int, int, str, int, dict[str, dict[str, float]]]] = {}
+_DATASET_CACHE: dict[tuple[str, str, str], tuple[tuple[Any, ...], dict[str, list[MarketRecord]], list[RealDataItemSummary]]] = {}
+
+
+def invalidate_real_dataset_cache() -> None:
+    """清空组装级数据集缓存（保留按 mtime+size 校验的单文件微缓存，实现毫秒级增量刷新）。"""
+    with _REAL_DATA_LOCK:
+        _DATASET_CACHE.clear()
+
+
+def _dir_sig(directory: Path) -> tuple[int, int, int]:
+    """极快目录签名 `(json文件数, 总字节数, 最大mtime_ns)`。"""
+    if not directory.exists():
+        return (0, 0, 0)
+    count = 0
+    total_size = 0
+    max_mtime = 0
+    try:
+        with os.scandir(directory) as it:
+            for entry in it:
+                if not entry.name.endswith(".json"):
+                    continue
+                try:
+                    st = entry.stat()
+                except OSError:
+                    continue
+                count += 1
+                total_size += st.st_size
+                if st.st_mtime_ns > max_mtime:
+                    max_mtime = st.st_mtime_ns
+    except OSError:
+        return (0, 0, 0)
+    return (count, total_size, max_mtime)
+
+
+def _file_sig(path: Path) -> tuple[bool, int, int]:
+    if not path.exists():
+        return (False, 0, 0)
+    try:
+        st = path.stat()
+        return (True, st.st_size, st.st_mtime_ns)
+    except OSError:
+        return (False, 0, 0)
+
+
+def _load_hourly_micro_by_slug(hourly_dir: Path = HOURLY_CACHE_DIR) -> dict[str, tuple[int, dict[str, dict[str, float]]]]:
+    """按文件 `(mtime_ns, size)` 缓存聚合后的日内微观结构，避免反复解析几十万根小时线。"""
+    out: dict[str, tuple[int, dict[str, dict[str, float]]]] = {}
     if not hourly_dir.exists():
         return out
-    for path in sorted(hourly_dir.glob("*.json")):
+    try:
+        entries = sorted(hourly_dir.glob("*.json"))
+    except OSError:
+        return out
+    for path in entries:
+        key = str(path.resolve())
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        cached = _HOURLY_MICRO_CACHE.get(key)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            _, _, slug, bar_count, micro = cached
+            if bar_count > 0:
+                out[slug] = (bar_count, micro)
+            continue
         stem = path.stem
         parts = stem.split("_")
         slug = "_".join(parts[:-3]) if len(parts) >= 4 else stem
@@ -169,7 +291,14 @@ def _load_hourly_by_slug(hourly_dir: Path = HOURLY_CACHE_DIR) -> dict[str, list[
             continue
         bars = payload.get("bars") if isinstance(payload, dict) else None
         if isinstance(bars, list) and bars:
-            out[slug] = bars
+            micro = aggregate_hourly_microstructure(bars)
+            bar_count = len(bars)
+        else:
+            micro = {}
+            bar_count = 0
+        _HOURLY_MICRO_CACHE[key] = (st.st_mtime_ns, st.st_size, slug, bar_count, micro)
+        if bar_count > 0:
+            out[slug] = (bar_count, micro)
     return out
 
 
@@ -179,169 +308,192 @@ def load_real_kline_dataset(
     hourly_dir: Path = HOURLY_CACHE_DIR,
     snapshot_file: Path = SNAPSHOT_FILE,
 ) -> tuple[dict[str, list[MarketRecord]], list[RealDataItemSummary]]:
-    """读取本地所有真实 SteamDT K 线（优先 365 日 type=2，并融合 1h 微观结构与盘口快照）。"""
-    snapshots_by_date, snap_counts = _load_snapshots_by_item_and_date(snapshot_file)
-    slug_to_name = _load_known_item_names()
-    hourly_by_slug = _load_hourly_by_slug(hourly_dir)
+    """读取本地所有真实 SteamDT K 线（优先 365 日 type=2，融合 1h 微观结构与盘口快照）。
 
-    grouped: dict[str, list[MarketRecord]] = {}
-    summaries: list[RealDataItemSummary] = []
+    带线程安全目录签名缓存 + 单文件 `(mtime_ns, size)` 微缓存：
+      - 无新文件时命中内存缓存（<3ms，零 JSON 解析、零 GIL 争抢）；
+      - 后台同步新增少量文件时仅增量解析改动文件（<0.3s）。
+    """
+    cache_id = (str(kline_dir.resolve()), str(hourly_dir.resolve()), str(snapshot_file.resolve()))
+    sig = (_dir_sig(kline_dir), _dir_sig(hourly_dir), _file_sig(snapshot_file))
+    with _REAL_DATA_LOCK:
+        hit = _DATASET_CACHE.get(cache_id)
+        if hit is not None and hit[0] == sig:
+            return hit[1], hit[2]
 
-    if not kline_dir.exists():
-        return grouped, summaries
+        snapshots_by_date, snap_counts = _load_snapshots_by_item_and_date(snapshot_file)
+        slug_to_name = _load_known_item_names()
+        hourly_by_slug = _load_hourly_micro_by_slug(hourly_dir)
 
-    # 同一标的如果同时存在 type=2（365日）与旧 type=1（91日），优先选 type=2（行数更多、真实日 OHLC）
-    best_file_by_slug: dict[str, tuple[int, int, Path, list[dict[str, Any]]]] = {}
-    for path in sorted(kline_dir.glob("*.json")):
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        kline = payload.get("kline") if isinstance(payload, dict) else None
-        if not isinstance(kline, list) or not kline:
-            continue
-        slug, ktype = _prefix_of_kline_file(path.name)
-        priority = (1 if ktype == 2 else 0, len(kline))
-        prev = best_file_by_slug.get(slug)
-        if prev is None or priority > (prev[0], prev[1]):
-            best_file_by_slug[slug] = (priority[0], priority[1], path, kline)
+        grouped: dict[str, list[MarketRecord]] = {}
+        summaries: list[RealDataItemSummary] = []
 
-    for slug in sorted(best_file_by_slug):
-        _, _, path, kline = best_file_by_slug[slug]
-        item_id = slug_to_name.get(slug, slug.replace("_", " "))
-        item_snaps = snapshots_by_date.get(item_id, {})
-        h_bars = hourly_by_slug.get(slug, [])
-        h_micro = aggregate_hourly_microstructure(h_bars) if h_bars else {}
+        if not kline_dir.exists():
+            _DATASET_CACHE[cache_id] = (sig, grouped, summaries)
+            return grouped, summaries
 
-        by_date_rows: dict[date, MarketRecord] = {}
-        any_real_vol = False
-        any_real_sup = False
-        any_ohlc = False
-
-        for row in kline:
-            if not isinstance(row, dict):
-                continue
-            date_text = str(row.get("date") or "")[:10]
+        # 同一标的如果同时存在 type=2（365日）与旧 type=1（91日），优先选 type=2（行数更多、真实日 OHLC）
+        best_file_by_slug: dict[str, tuple[int, int, Path, list[dict[str, Any]]]] = {}
+        for path in sorted(kline_dir.glob("*.json")):
+            fkey = str(path.resolve())
             try:
-                rec_date = datetime.strptime(date_text, "%Y-%m-%d").date()
-            except ValueError:
+                st = path.stat()
+            except OSError:
                 continue
-            close = row.get("close")
-            if close is None or float(close) <= 0:
-                continue
-            close_f = float(close)
-            micro = h_micro.get(date_text) or {}
-            open_f = float(micro.get("open") or row.get("open") or close_f)
-            high_f = max(close_f, open_f, float(micro.get("high") or row.get("high") or close_f))
-            low_candidates = [
-                v
-                for v in (close_f, open_f, micro.get("low"), row.get("low"))
-                if v is not None and float(v) > 0
-            ]
-            low_f = min(float(v) for v in low_candidates) if low_candidates else close_f
-            if high_f > low_f or open_f != close_f:
+            cached = _KLINE_FILE_CACHE.get(fkey)
+            if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                _, _, slug, ktype, kline = cached
+            else:
+                try:
+                    payload = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                kline = payload.get("kline") if isinstance(payload, dict) else None
+                if not isinstance(kline, list) or not kline:
+                    continue
+                slug, ktype = _prefix_of_kline_file(path.name)
+                _KLINE_FILE_CACHE[fkey] = (st.st_mtime_ns, st.st_size, slug, ktype, kline)
+            priority = (1 if ktype == 2 else 0, len(kline))
+            prev = best_file_by_slug.get(slug)
+            if prev is None or priority > (prev[0], prev[1]):
+                best_file_by_slug[slug] = (priority[0], priority[1], path, kline)
+
+        for slug in sorted(best_file_by_slug):
+            _, _, path, kline = best_file_by_slug[slug]
+            item_id = slug_to_name.get(slug, slug.replace("_", " "))
+            item_snaps = snapshots_by_date.get(item_id, {})
+            h_bar_count, h_micro = hourly_by_slug.get(slug, (0, {}))
+
+            by_date_rows: dict[date, MarketRecord] = {}
+            any_real_vol = False
+            any_real_sup = False
+            any_ohlc = False
+
+            for row in kline:
+                if not isinstance(row, dict):
+                    continue
+                date_text = str(row.get("date") or "")[:10]
+                try:
+                    rec_date = datetime.strptime(date_text, "%Y-%m-%d").date()
+                except ValueError:
+                    continue
+                close = row.get("close")
+                if close is None or float(close) <= 0:
+                    continue
+                close_f = float(close)
+                micro = h_micro.get(date_text) or {}
+                open_f = float(micro.get("open") or row.get("open") or close_f)
+                high_f = max(close_f, open_f, float(micro.get("high") or row.get("high") or close_f))
+                low_candidates = [
+                    v
+                    for v in (close_f, open_f, micro.get("low"), row.get("low"))
+                    if v is not None and float(v) > 0
+                ]
+                low_f = min(float(v) for v in low_candidates) if low_candidates else close_f
+                if high_f > low_f or open_f != close_f:
+                    any_ohlc = True
+
+                snap = item_snaps.get(rec_date)
+                real_vol = False
+                real_sup = False
+                active_h = int(micro["active_hours"]) if "active_hours" in micro else None
+                volume = float(active_h) if active_h is not None else 0.0
+                supply = 0.0
+                if snap:
+                    tx3 = snap.get("transaction_count_3d")
+                    if tx3 is not None and float(tx3) >= 0:
+                        volume = float(tx3) / 3.0
+                        real_vol = True
+                        any_real_vol = True
+                    surv = snap.get("survive_num")
+                    if surv is not None and float(surv) > 0:
+                        supply = float(surv)
+                        real_sup = True
+                        any_real_sup = True
+
+                by_date_rows[rec_date] = MarketRecord(
+                    item_id=item_id,
+                    date=rec_date,
+                    price=close_f,
+                    volume=volume,
+                    supply=supply,
+                    rarity="Unknown",
+                    sentiment=0.0,
+                    steam_index=100.0,
+                    open=open_f,
+                    high=high_f,
+                    low=low_f,
+                    has_real_volume=real_vol,
+                    has_real_supply=real_sup,
+                    source="steamdt_real",
+                    twap=float(micro["twap"]) if "twap" in micro else None,
+                    active_hours=active_h,
+                    intraday_rv=float(micro["intraday_rv"]) if "intraday_rv" in micro else None,
+                    intraday_jump=float(micro["intraday_jump"]) if "intraday_jump" in micro else None,
+                    dip_recovery=float(micro["dip_recovery"]) if "dip_recovery" in micro else None,
+                )
+
+            # 补充 hourly 中比日线更新的日期（如有）
+            for date_text, micro in h_micro.items():
+                try:
+                    rec_date = datetime.strptime(date_text, "%Y-%m-%d").date()
+                except ValueError:
+                    continue
+                if rec_date in by_date_rows:
+                    continue
+                close_f = float(micro["close"])
+                if close_f <= 0:
+                    continue
                 any_ohlc = True
+                by_date_rows[rec_date] = MarketRecord(
+                    item_id=item_id,
+                    date=rec_date,
+                    price=close_f,
+                    volume=float(micro.get("active_hours", 0)),
+                    supply=0.0,
+                    rarity="Unknown",
+                    sentiment=0.0,
+                    steam_index=100.0,
+                    open=float(micro["open"]),
+                    high=float(micro["high"]),
+                    low=float(micro["low"]),
+                    has_real_volume=False,
+                    has_real_supply=False,
+                    source="steamdt_real",
+                    twap=float(micro["twap"]),
+                    active_hours=int(micro["active_hours"]),
+                    intraday_rv=float(micro["intraday_rv"]),
+                    intraday_jump=float(micro["intraday_jump"]),
+                    dip_recovery=float(micro["dip_recovery"]),
+                )
 
-            snap = item_snaps.get(rec_date)
-            real_vol = False
-            real_sup = False
-            active_h = int(micro["active_hours"]) if "active_hours" in micro else None
-            volume = float(active_h) if active_h is not None else 0.0
-            supply = 0.0
-            if snap:
-                tx3 = snap.get("transaction_count_3d")
-                if tx3 is not None and float(tx3) >= 0:
-                    volume = float(tx3) / 3.0
-                    real_vol = True
-                    any_real_vol = True
-                surv = snap.get("survive_num")
-                if surv is not None and float(surv) > 0:
-                    supply = float(surv)
-                    real_sup = True
-                    any_real_sup = True
-
-            by_date_rows[rec_date] = MarketRecord(
-                item_id=item_id,
-                date=rec_date,
-                price=close_f,
-                volume=volume,
-                supply=supply,
-                rarity="Unknown",
-                sentiment=0.0,
-                steam_index=100.0,
-                open=open_f,
-                high=high_f,
-                low=low_f,
-                has_real_volume=real_vol,
-                has_real_supply=real_sup,
-                source="steamdt_real",
-                twap=float(micro["twap"]) if "twap" in micro else None,
-                active_hours=active_h,
-                intraday_rv=float(micro["intraday_rv"]) if "intraday_rv" in micro else None,
-                intraday_jump=float(micro["intraday_jump"]) if "intraday_jump" in micro else None,
-                dip_recovery=float(micro["dip_recovery"]) if "dip_recovery" in micro else None,
+            records = [by_date_rows[d] for d in sorted(by_date_rows)]
+            if not records:
+                continue
+            grouped[item_id] = records
+            first_p = records[0].price
+            last_p = records[-1].price
+            tot_ret = (last_p - first_p) / first_p if first_p > 0 else 0.0
+            summaries.append(
+                RealDataItemSummary(
+                    item_id=item_id,
+                    file_name=path.name,
+                    rows=len(records),
+                    hourly_bars=h_bar_count,
+                    first_date=records[0].date.isoformat(),
+                    last_date=records[-1].date.isoformat(),
+                    last_close=round(last_p, 2),
+                    total_return=round(tot_ret, 4),
+                    snapshot_count=snap_counts.get(item_id, 0),
+                    has_ohlc=any_ohlc,
+                    has_hourly_micro=h_bar_count > 0,
+                    has_real_volume=any_real_vol,
+                    has_real_supply=any_real_sup,
+                )
             )
 
-        # 补充 hourly 中比日线更新的日期（如有）
-        for date_text, micro in h_micro.items():
-            try:
-                rec_date = datetime.strptime(date_text, "%Y-%m-%d").date()
-            except ValueError:
-                continue
-            if rec_date in by_date_rows:
-                continue
-            close_f = float(micro["close"])
-            if close_f <= 0:
-                continue
-            any_ohlc = True
-            by_date_rows[rec_date] = MarketRecord(
-                item_id=item_id,
-                date=rec_date,
-                price=close_f,
-                volume=float(micro.get("active_hours", 0)),
-                supply=0.0,
-                rarity="Unknown",
-                sentiment=0.0,
-                steam_index=100.0,
-                open=float(micro["open"]),
-                high=float(micro["high"]),
-                low=float(micro["low"]),
-                has_real_volume=False,
-                has_real_supply=False,
-                source="steamdt_real",
-                twap=float(micro["twap"]),
-                active_hours=int(micro["active_hours"]),
-                intraday_rv=float(micro["intraday_rv"]),
-                intraday_jump=float(micro["intraday_jump"]),
-                dip_recovery=float(micro["dip_recovery"]),
-            )
-
-        records = [by_date_rows[d] for d in sorted(by_date_rows)]
-        if not records:
-            continue
-        grouped[item_id] = records
-        first_p = records[0].price
-        last_p = records[-1].price
-        tot_ret = (last_p - first_p) / first_p if first_p > 0 else 0.0
-        summaries.append(
-            RealDataItemSummary(
-                item_id=item_id,
-                file_name=path.name,
-                rows=len(records),
-                hourly_bars=len(h_bars),
-                first_date=records[0].date.isoformat(),
-                last_date=records[-1].date.isoformat(),
-                last_close=round(last_p, 2),
-                total_return=round(tot_ret, 4),
-                snapshot_count=snap_counts.get(item_id, 0),
-                has_ohlc=any_ohlc,
-                has_hourly_micro=bool(h_bars),
-                has_real_volume=any_real_vol,
-                has_real_supply=any_real_sup,
-            )
-        )
-
-    return grouped, summaries
+        _DATASET_CACHE[cache_id] = (sig, grouped, summaries)
+        return grouped, summaries
 
 
 def export_real_dataset_csv(

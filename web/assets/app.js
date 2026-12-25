@@ -1175,16 +1175,62 @@ async function runMarketReport() {
 
 const BUY_CAT_LABELS = { gun: "枪皮", glove: "手套", knife: "刀具", case: "武器箱", other: "其他" };
 
+function buyRowByMode(c, mode) {
+  if (mode === "fee_only") {
+    return {
+      score: Number(c.buy_score_fee_only ?? c.buy_score ?? 0),
+      net: Number(c.net_return_fee_only ?? c.net_return ?? 0),
+      verdict: c.verdict_fee_only || c.verdict || "--",
+      prob: Number(c.prob_clear_cost_fee_only ?? c.prob_clear_cost ?? 0),
+    };
+  }
+  if (mode === "conservative") {
+    return {
+      score: Number(c.buy_score_conservative ?? c.buy_score ?? 0),
+      net: Number(c.net_return_conservative ?? c.net_return ?? 0),
+      verdict: c.verdict_conservative || c.verdict || "--",
+      prob: Number(c.prob_clear_cost_conservative ?? c.prob_clear_cost ?? 0),
+    };
+  }
+  return {
+    score: Number(c.buy_score_fee_withdraw ?? c.buy_score ?? 0),
+    net: Number(c.net_return_fee_withdraw ?? c.net_return ?? 0),
+    verdict: c.verdict_fee_withdraw || c.verdict || "--",
+    prob: Number(c.prob_clear_cost ?? 0),
+  };
+}
+
 function renderBuyTable() {
   const body = byId("buyList");
   if (!body) return;
   const raw = state.buyCandidates || [];
   const sortBy = byId("buySort")?.value || "buy_score";
+  const costMode = byId("buyCostMode")?.value || "fee_withdraw";
   const q = (byId("buyFilterInput")?.value || "").trim().toLowerCase();
   const onlyAct = Boolean(byId("buyOnlyActionable")?.checked);
 
-  let rows = raw.filter((c) => {
-    if (onlyAct && c.verdict !== "建议买入" && c.verdict !== "可小额关注") return false;
+  // 动态刷新顶部 KPI 与说明（0ms 切换成本口径，无需重跑模型）
+  const modeMeta = state.buyCostModes?.[costMode] || {};
+  const mappedAll = raw.map((c) => ({ c, m: buyRowByMode(c, costMode) }));
+  const profCnt = mappedAll.filter((x) => x.m.net > 0).length;
+  const qualCnt = mappedAll.filter((x) => x.m.verdict === "建议买入").length;
+  const watchCnt = mappedAll.filter((x) => x.m.verdict === "可小额关注").length;
+  const bestNet = mappedAll.length ? Math.max(...mappedAll.map((x) => x.m.net)) : 0;
+  const probs = mappedAll.map((x) => x.m.prob).sort((a, b) => a - b);
+  const medProb = probs.length ? probs[Math.floor(probs.length / 2)] : 0;
+  if (raw.length) {
+    byId("buyItemCount").textContent = `${raw.length} 品`;
+    byId("buyCostRate").textContent = percent(modeMeta.cost_rate ?? state.buyBaseCostRate ?? 0);
+    byId("buyProfitableCount").textContent = profCnt;
+    byId("buyQualifiedCount").textContent = qualCnt;
+    byId("buyBestNet").textContent = signedPercent(bestNet);
+    byId("riskMedianProb").textContent = percent(medProb, 1);
+    const modeName = modeMeta.label || (costMode === "fee_only" ? "仅卖出手续费" : costMode === "conservative" ? "含价差+滑点" : "仅手续费+提现");
+    byId("buySummary").textContent = `全量真实 ${raw.length} 品 · ${modeName} · 建议买入 ${qualCnt} 品 · 可小额关注 ${watchCnt} 品 · 扣费净收益为正 ${profCnt} 品`;
+  }
+
+  let rows = mappedAll.filter(({ c, m }) => {
+    if (onlyAct && m.verdict !== "建议买入" && m.verdict !== "可小额关注") return false;
     if (q) {
       const zh = String(state.zhNameMap[c.item_id] || c.display_name || "").toLowerCase();
       const en = String(c.item_id || "").toLowerCase();
@@ -1193,24 +1239,24 @@ function renderBuyTable() {
     return true;
   });
 
-  rows = [...rows];
-  if (sortBy === "net_return") rows.sort((a, b) => Number(b.net_return) - Number(a.net_return));
-  else if (sortBy === "p_up") rows.sort((a, b) => Number(b.p_up) - Number(a.p_up));
-  else if (sortBy === "accumulation_score") rows.sort((a, b) => Number(b.accumulation_score) - Number(a.accumulation_score));
-  else if (sortBy === "price_asc") rows.sort((a, b) => Number(a.latest_price) - Number(b.latest_price));
-  else if (sortBy === "price_desc") rows.sort((a, b) => Number(b.latest_price) - Number(a.latest_price));
-  else rows.sort((a, b) => Number(b.buy_score) - Number(a.buy_score));
+  if (sortBy === "net_return") rows.sort((a, b) => b.m.net - a.m.net);
+  else if (sortBy === "p_up") rows.sort((a, b) => Number(b.c.p_up) - Number(a.c.p_up));
+  else if (sortBy === "accumulation_score") rows.sort((a, b) => Number(b.c.accumulation_score) - Number(a.c.accumulation_score));
+  else if (sortBy === "price_asc") rows.sort((a, b) => Number(a.c.latest_price) - Number(b.c.latest_price));
+  else if (sortBy === "price_desc") rows.sort((a, b) => Number(b.c.latest_price) - Number(a.c.latest_price));
+  else rows.sort((a, b) => b.m.score - a.m.score);
 
   if (!rows.length) {
     body.innerHTML = `<tr><td colspan="12" class="table-empty">当前筛选条件下暂无饰品（可取消「仅看建议/关注」或清空关键词）</td></tr>`;
     return;
   }
 
-  body.innerHTML = rows.map((c, idx) => {
-    const score = Number(c.buy_score || 0);
+  body.innerHTML = rows.map(({ c, m }, idx) => {
+    const score = m.score;
     const barCol = score >= 66 ? "var(--up)" : score >= 56 ? "var(--warn)" : "var(--brand)";
-    const vCls = c.verdict === "建议买入" ? "pill-up" : c.verdict === "可小额关注" ? "pill-warn" : c.verdict === "回避" ? "pill-live" : "";
+    const vCls = m.verdict === "建议买入" ? "pill-up" : m.verdict === "可小额关注" ? "pill-warn" : m.verdict === "回避" ? "pill-live" : "";
     const pUp = Number(c.p_up || 0.5);
+    const tip = `挂单+提现: ${signedPercent(c.net_return_fee_withdraw ?? m.net)} | 场内滚存: ${signedPercent(c.net_return_fee_only ?? m.net)} | 保守吃单: ${signedPercent(c.net_return_conservative ?? m.net)}`;
     return `<tr>
       <td class="is-num">${idx + 1}</td>
       <td><span class="clickable-item" data-buy-item="${escapeHtml(c.item_id)}" title="${escapeHtml(c.item_id)}">${escapeHtml(itemName(c.item_id))}</span></td>
@@ -1219,10 +1265,10 @@ function renderBuyTable() {
       <td class="is-num"><div class="pnl-bar-wrap"><span class="pnl-bar-track"><i style="width:${Math.min(100, Math.round(score))}%;background:${barCol}"></i></span><strong style="color:${barCol}">${score.toFixed(1)}</strong></div></td>
       <td class="is-num ${pUp >= 0.55 ? "is-up" : pUp <= 0.45 ? "is-down" : ""}">${percent(pUp, 1)}</td>
       <td class="is-num">${signedPercent(c.gross_return)}</td>
-      <td class="is-num ${Number(c.net_return) >= 0 ? "is-up" : "is-down"}"><b>${signedPercent(c.net_return)}</b></td>
+      <td class="is-num ${m.net >= 0 ? "is-up" : "is-down"}" title="${escapeHtml(tip)}"><b>${signedPercent(m.net)}</b></td>
       <td class="is-num">${fixed(c.accumulation_score, 0)}</td>
       <td class="is-num">${percent(c.horizon_vol, 1)}</td>
-      <td><span class="pill ${vCls}">${escapeHtml(c.verdict)}</span></td>
+      <td><span class="pill ${vCls}">${escapeHtml(m.verdict)}</span></td>
       <td><span class="card-sub">${escapeHtml(c.driver || c.phase || "")}</span></td>
     </tr>`;
   }).join("");
@@ -1232,7 +1278,7 @@ function renderBuyTable() {
   });
 }
 
-async function runBuyRanking() {
+async function runBuyRanking(forceRefresh = false) {
   const horizon = byId("horizonSelect")?.value || "14";
   const platform = byId("platformSelect")?.value || "buff";
   const focus = byId("buyFocus")?.value || "all";
@@ -1241,25 +1287,20 @@ async function runBuyRanking() {
   if (btn) btn.disabled = true;
   if (body) body.innerHTML = `<tr><td colspan="12" class="table-empty">正在基于最新真实 SteamDT 行情计算全量买入推荐值...</td></tr>`;
   try {
+    const forceQ = forceRefresh === true ? "&force=1" : "";
     const [buyP, horP] = await Promise.all([
-      fetchJson(`/api/market/buy-ranking?source=real&limit=800&focus=${encodeURIComponent(focus)}&horizon=${horizon}&platform=${encodeURIComponent(platform)}&include_withdraw=1`),
+      fetchJson(`/api/market/buy-ranking?source=real&limit=800&focus=${encodeURIComponent(focus)}&horizon=${horizon}&platform=${encodeURIComponent(platform)}&include_withdraw=1${forceQ}`),
       fetchJson(`/api/market/horizon-comparison?limit=10&platform=${encodeURIComponent(platform)}`).catch(() => ({ comparison: {} })),
     ]);
     const rk = buyP.ranking || {};
     state.buyCandidates = rk.candidates || [];
+    state.buyCostModes = rk.cost_modes || {};
+    state.buyBaseCostRate = rk.cost_rate ?? 0;
     const nm = {};
     state.buyCandidates.forEach((c) => {
       if (c.item_id && c.display_name) nm[c.item_id] = c.display_name;
     });
     registerZhNames(nm);
-
-    byId("buySummary").textContent = rk.summary || "--";
-    byId("buyItemCount").textContent = rk.item_count != null ? `${rk.item_count} 品` : "--";
-    byId("buyCostRate").textContent = percent(rk.cost_rate);
-    byId("buyProfitableCount").textContent = rk.profitable_count ?? 0;
-    byId("buyQualifiedCount").textContent = rk.qualified_count ?? 0;
-    byId("buyBestNet").textContent = signedPercent(rk.best_net_return);
-    byId("riskMedianProb").textContent = percent(rk.risk_summary?.median_prob_clear_cost, 1);
 
     renderBuyTable();
 
@@ -2476,8 +2517,9 @@ function wireEvents() {
   byId("radarScanBtn")?.addEventListener("click", runDirectionRadar);
   byId("radarFocus")?.addEventListener("change", runDirectionRadar);
   byId("marketReportBtn")?.addEventListener("click", runMarketReport);
-  byId("buyRefreshBtn")?.addEventListener("click", runBuyRanking);
-  byId("buyFocus")?.addEventListener("change", runBuyRanking);
+  byId("buyRefreshBtn")?.addEventListener("click", () => runBuyRanking(true));
+  byId("buyFocus")?.addEventListener("change", () => runBuyRanking(false));
+  byId("buyCostMode")?.addEventListener("change", renderBuyTable);
   byId("buySort")?.addEventListener("change", renderBuyTable);
   byId("buyFilterInput")?.addEventListener("input", renderBuyTable);
   byId("buyOnlyActionable")?.addEventListener("change", renderBuyTable);
