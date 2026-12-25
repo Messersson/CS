@@ -515,3 +515,62 @@ def test_autopilot_wallet_deposit_and_withdraw_fee(tmp_path: Path) -> None:
     # Cannot withdraw more than available cash
     with pytest.raises(ValueError, match="可用现金不足"):
         withdraw_from_autopilot(99999.0, grouped=grouped, path=ledger)
+
+
+def test_plan_diversified_buys_spreads_tiers_and_recycles_cash() -> None:
+    from cs_quant.ai_autopilot import _plan_diversified_buys, _price_tier_bucket, _resolve_cost_models
+
+    # 3 high-return knives in same bracket ¥700-¥900 + profitable items across other tiers + 1 negative-return trap
+    close_map = {
+        "knife_a": 700.0,
+        "knife_b": 800.0,
+        "knife_c": 900.0,
+        "rifle_mid": 200.0,
+        "skin_low": 75.0,
+        "case_cheap": 25.0,
+        "glove_hi": 1500.0,
+        "bad_trap": 40.0,
+    }
+    candidates = [
+        ("knife_a", {"p_up": 0.78, "edge": 0.28, "exp_ret": 0.08, "vol": 0.03, "driver": "k1"}),
+        ("knife_b", {"p_up": 0.77, "edge": 0.27, "exp_ret": 0.078, "vol": 0.03, "driver": "k2"}),
+        ("knife_c", {"p_up": 0.76, "edge": 0.26, "exp_ret": 0.075, "vol": 0.03, "driver": "k3"}),
+        ("rifle_mid", {"p_up": 0.74, "edge": 0.24, "exp_ret": 0.07, "vol": 0.03, "driver": "r1"}),
+        ("skin_low", {"p_up": 0.73, "edge": 0.23, "exp_ret": 0.068, "vol": 0.03, "driver": "s1"}),
+        ("case_cheap", {"p_up": 0.72, "edge": 0.22, "exp_ret": 0.065, "vol": 0.03, "driver": "c1"}),
+        ("glove_hi", {"p_up": 0.71, "edge": 0.21, "exp_ret": 0.06, "vol": 0.03, "driver": "g1"}),
+        ("bad_trap", {"p_up": 0.65, "edge": 0.15, "exp_ret": 0.005, "vol": 0.03, "driver": "neg"}),
+    ]
+    cfg = AutopilotConfig(
+        initial_capital=8000.0,
+        platform="auto_best",
+        max_positions=10,
+        max_single_weight=0.25,
+        cash_reserve=0.0,
+        sizing_mode="max_return",
+        diversify_tiers=True,
+    ).normalized()
+    cm, _, _ = _resolve_cost_models(cfg)
+
+    plan = _plan_diversified_buys(
+        candidates=candidates,
+        close_map=close_map,
+        held_tier_counts={},
+        cfg=cfg,
+        cm=cm,
+        equity=8000.0,
+        investable_cash=8000.0,
+        slots_free=10,
+    )
+    ids = {iid for iid, _, _, _, _ in plan}
+    tiers = {t for _, _, _, t, _ in plan}
+    total_spent = sum(cost for _, _, cost, _, _ in plan)
+    total_units = sum(qty for _, _, _, _, qty in plan)
+
+    assert "bad_trap" not in ids  # negative expected net return skipped
+    assert tiers == {_price_tier_bucket(p) for k, p in close_map.items() if k != "bad_trap"}
+    assert len(tiers) == 5  # covers all 5 distinct price tiers
+    assert len(plan) >= 6  # buys broadly instead of only 3 knives
+    assert total_units >= 15  # buys many units via cash recycling
+    assert total_spent >= 7800.0  # >97% cash deployed (no 60% idle cash)
+    assert total_spent <= 8000.0 + 1e-6

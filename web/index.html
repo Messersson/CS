@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.8.1" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.8.2" />
   </head>
   <body>
     <!-- 顶部全局命令栏（替代占空间的侧栏） -->
@@ -757,9 +757,13 @@
             <label><span>分配方式</span>
               <select id="apSizing" class="ctrl-select">
                 <option value="inverse_vol" selected>置信度÷波动率</option>
-                <option value="max_return">收益最大化 (集中满仓)</option>
+                <option value="max_return">收益最大化 (多档分散满仓)</option>
                 <option value="equal">等权分配</option>
               </select>
+            </label>
+            <label class="inline-check" title="在保证预期净收益的前提下，优先覆盖不同价格档位并回收零头资金尽可能多购入" style="align-self:flex-end;padding-bottom:6px">
+              <input id="apDiversifyTiers" type="checkbox" checked />
+              <span>分散价位档+多买</span>
             </label>
           </div>
 
@@ -1178,6 +1182,6 @@
       </div>
     </div>
 
-    <script src="/assets/app.js?v=1.8.1"></script>
+    <script src="/assets/app.js?v=1.8.2"></script>
   </body>
 </html>

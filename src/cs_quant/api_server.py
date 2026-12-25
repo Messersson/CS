@@ -157,6 +157,7 @@ def _autopilot_cfg_from_body(body: dict[str, object]) -> dict[str, object]:
         "max_hold_days",
         "max_drawdown_limit",
         "sizing_mode",
+        "diversify_tiers",
     )
     out: dict[str, object] = {}
     for k in keys:

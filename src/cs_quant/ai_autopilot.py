@@ -152,8 +152,9 @@ class AutopilotConfig:
     take_profit: float = 0.15
     max_hold_days: int = 28
     max_drawdown_limit: float = 0.15
-    sizing_mode: str = "inverse_vol"  # inverse_vol | equal
+    sizing_mode: str = "inverse_vol"  # inverse_vol | equal | max_return
     min_order_notional: float = 100.0
+    diversify_tiers: bool = True
 
     def normalized(self) -> "AutopilotConfig":
         engine = str(self.engine or "direction_stack").strip().lower()
@@ -214,6 +215,7 @@ class AutopilotConfig:
             max_drawdown_limit=max(0.05, min(0.60, float(self.max_drawdown_limit))),
             sizing_mode=sizing,
             min_order_notional=max(10.0, float(self.min_order_notional)),
+            diversify_tiers=bool(self.diversify_tiers),
         )
 
 
@@ -266,6 +268,233 @@ def _resolve_cost_models(cfg: AutopilotConfig) -> tuple[CostModel, CostModel, fl
         trade_lock_days=base.trade_lock_days,
     )
     return trading_cm, full_cm, eff_withdraw
+
+
+# 价格档位分层（用于多档位分散建仓，避免资金集中在单一价格区间）
+PRICE_TIER_ORDER: tuple[str, ...] = ("sub50", "t50_100", "t100_300", "t300_1000", "t1000_plus")
+PRICE_TIER_LABELS: dict[str, str] = {
+    "sub50": "超低价<¥50",
+    "t50_100": "几十元¥50-99",
+    "t100_300": "百元低¥100-299",
+    "t300_1000": "百元高¥300-999",
+    "t1000_plus": "千元档≥¥1000",
+}
+
+
+def _price_tier_bucket(price: float) -> str:
+    p = float(price)
+    if p < 50.0:
+        return "sub50"
+    if p < 100.0:
+        return "t50_100"
+    if p < 300.0:
+        return "t100_300"
+    if p < 1000.0:
+        return "t300_1000"
+    return "t1000_plus"
+
+
+def _plan_diversified_buys(
+    candidates: list[tuple[str, dict[str, Any]]],
+    close_map: dict[str, float],
+    held_tier_counts: dict[str, int],
+    cfg: AutopilotConfig,
+    cm: CostModel,
+    equity: float,
+    investable_cash: float,
+    slots_free: int,
+) -> list[tuple[str, dict[str, Any], float, str, int]]:
+    """在保证预期净收益的前提下，跨价格档位分散并最大化资金利用率与购入件数。
+
+    返回列表元素为: ``(item_id, score_dict, target_budget, price_tier, planned_qty)``。
+    """
+    if slots_free <= 0 or investable_cash < cfg.min_order_notional or not candidates:
+        return []
+
+    cap_amt = max(cfg.min_order_notional, equity * cfg.max_single_weight)
+
+    scored: list[dict[str, Any]] = []
+    for iid, sc in candidates:
+        raw_px = float(close_map.get(iid, 0.0))
+        if raw_px <= 0:
+            continue
+        exec_px = raw_px * cm.buy_cost_multiplier
+        if exec_px > min(cap_amt, investable_cash) + 1e-9:
+            continue
+        net_ret = cm.net_return(float(sc["exp_ret"]), cfg.horizon)
+        edge = float(sc["edge"])
+        vol = max(float(sc["vol"]), 0.01)
+        if cfg.sizing_mode == "max_return":
+            rank_score = max(0.0, net_ret) * max(0.05, edge)
+        else:
+            rank_score = max(0.01, edge) / vol
+        scored.append(
+            {
+                "iid": iid,
+                "sc": sc,
+                "raw_px": raw_px,
+                "exec_px": exec_px,
+                "net_ret": net_ret,
+                "edge": edge,
+                "vol": vol,
+                "rank_score": rank_score,
+                "tier": _price_tier_bucket(raw_px),
+            }
+        )
+
+    if not scored:
+        return []
+
+    # max_return 优先只挑扣费预期净收益为正的标的（不为了凑档位而买负期望标的）
+    if cfg.sizing_mode == "max_return":
+        pos_scored = [x for x in scored if x["net_ret"] > 0]
+        if pos_scored:
+            scored = pos_scored
+
+    scored.sort(key=lambda x: (x["rank_score"], x["edge"]), reverse=True)
+
+    if not cfg.diversify_tiers:
+        chosen = scored[:slots_free]
+        if cfg.sizing_mode == "max_return":
+            out_legacy: list[tuple[str, dict[str, Any], float, str, int]] = []
+            rem = investable_cash
+            for x in chosen:
+                if rem < cfg.min_order_notional:
+                    break
+                t_amt = min(cap_amt, rem)
+                qty = math.floor(t_amt / x["exec_px"])
+                if qty < 1 or qty * x["exec_px"] < cfg.min_order_notional:
+                    continue
+                out_legacy.append((x["iid"], x["sc"], round(qty * x["exec_px"], 2), x["tier"], qty))
+                rem -= qty * x["exec_px"]
+            return out_legacy
+        rws = [1.0 if cfg.sizing_mode == "equal" else max(0.01, x["edge"]) / x["vol"] for x in chosen]
+        w_sum = sum(rws) or 1.0
+        out_leg2: list[tuple[str, dict[str, Any], float, str, int]] = []
+        rem = investable_cash
+        for x, rw in zip(chosen, rws):
+            t_amt = min(cap_amt, investable_cash * (rw / w_sum), rem)
+            qty = math.floor(t_amt / x["exec_px"])
+            if qty < 1 or qty * x["exec_px"] < cfg.min_order_notional:
+                continue
+            out_leg2.append((x["iid"], x["sc"], round(qty * x["exec_px"], 2), x["tier"], qty))
+            rem -= qty * x["exec_px"]
+        return out_leg2
+
+    # ---- 分层择优 + 零头资金回收（保证收益同时多档位分散、尽可能多购入） ----
+    tier_counts: dict[str, int] = dict(held_tier_counts)
+    selected: list[dict[str, Any]] = []
+    selected_ids: set[str] = set()
+
+    # Pass 1: 优先覆盖当前尚未持有的价格档位，每档取预期收益最高且买得起的一只
+    by_tier: dict[str, list[dict[str, Any]]] = {}
+    for x in scored:
+        by_tier.setdefault(x["tier"], []).append(x)
+
+    uncovered_tiers = [t for t in PRICE_TIER_ORDER if t in by_tier and tier_counts.get(t, 0) == 0]
+    uncovered_tiers.sort(key=lambda t: (by_tier[t][0]["rank_score"], by_tier[t][0]["edge"]), reverse=True)
+    for t in uncovered_tiers:
+        if len(selected) >= slots_free:
+            break
+        pick = by_tier[t][0]
+        selected.append(pick)
+        selected_ids.add(pick["iid"])
+        tier_counts[t] = tier_counts.get(t, 0) + 1
+
+    # Pass 2: 剩余槽位继续选高收益标的，对已占用档位施加柔和惩罚以促进跨档分散
+    while len(selected) < slots_free:
+        best_x = None
+        best_adj = -1.0
+        for x in scored:
+            if x["iid"] in selected_ids:
+                continue
+            adj = x["rank_score"] * (0.85 ** tier_counts.get(x["tier"], 0))
+            if adj > best_adj:
+                best_adj = adj
+                best_x = x
+        if best_x is None:
+            break
+        selected.append(best_x)
+        selected_ids.add(best_x["iid"])
+        tier_counts[best_x["tier"]] = tier_counts.get(best_x["tier"], 0) + 1
+
+    # 分配阶段 A：先保证每个入选标的至少拿到满足最小下单额的起步份数（避免低价档被权重抹掉）
+    qty_map: dict[str, int] = {x["iid"]: 0 for x in selected}
+    rem_cash = investable_cash
+    by_id: dict[str, dict[str, Any]] = {x["iid"]: x for x in selected}
+    tier_spent: dict[str, float] = {}
+
+    for x in selected:
+        min_qty = max(1, math.ceil(cfg.min_order_notional / x["exec_px"]))
+        init_cost = min_qty * x["exec_px"]
+        if init_cost <= min(cap_amt, rem_cash) + 1e-9:
+            qty_map[x["iid"]] = min_qty
+            rem_cash -= init_cost
+            tier_spent[x["tier"]] = tier_spent.get(x["tier"], 0.0) + init_cost
+
+    # 分配阶段 B：将剩余可用现金按「收益 × 档位均衡系数」逐件加仓，尽可能多购入并充分利用资金
+    while rem_cash > 1e-6:
+        best_add = None
+        best_val = -1.0
+        for x in selected:
+            iid = x["iid"]
+            next_qty = qty_map[iid] + 1
+            if x["exec_px"] > rem_cash + 1e-9:
+                continue
+            if next_qty * x["exec_px"] > cap_amt + 1e-9:
+                continue
+            if cfg.sizing_mode == "equal":
+                val = 1.0 / (qty_map[iid] + 1.0)
+            elif cfg.sizing_mode == "max_return":
+                # 收益最大化同时兼顾分散：略微抑制单一已重仓档位
+                t_share = tier_spent.get(x["tier"], 0.0) / max(investable_cash, 1.0)
+                val = max(x["rank_score"], 1e-6) * (0.65 + 0.35 * max(0.0, 1.0 - t_share * 2.0)) / ((qty_map[iid] + 1.0) ** 0.35)
+            else:
+                val = max(x["rank_score"], 1e-6) / ((qty_map[iid] + 1.0) ** 0.65)
+            if val > best_val:
+                best_val = val
+                best_add = x
+        if best_add is None:
+            break
+        iid = best_add["iid"]
+        qty_map[iid] += 1
+        rem_cash -= best_add["exec_px"]
+        tier_spent[best_add["tier"]] = tier_spent.get(best_add["tier"], 0.0) + best_add["exec_px"]
+
+    # 分配阶段 C：若仍有未使用的槽位与零头现金，回收资金再挑买得起的次优高分低价标的
+    active_count = sum(1 for q in qty_map.values() if q > 0)
+    if rem_cash >= cfg.min_order_notional and active_count < slots_free:
+        for x in scored:
+            if active_count >= slots_free or rem_cash < cfg.min_order_notional:
+                break
+            iid = x["iid"]
+            if qty_map.get(iid, 0) > 0:
+                continue
+            min_qty = max(1, math.ceil(cfg.min_order_notional / x["exec_px"]))
+            cost = min_qty * x["exec_px"]
+            if cost <= min(cap_amt, rem_cash) + 1e-9:
+                selected.append(x)
+                by_id[iid] = x
+                qty_map[iid] = min_qty
+                rem_cash -= cost
+                active_count += 1
+
+    # 清理未达最小下单额或数量为 0 的条目
+    out: list[tuple[str, dict[str, Any], float, str, int]] = []
+    seen_out: set[str] = set()
+    for x in selected:
+        iid = x["iid"]
+        if iid in seen_out:
+            continue
+        q = qty_map.get(iid, 0)
+        if q < 1:
+            continue
+        cost = round(q * x["exec_px"], 2)
+        if cost < cfg.min_order_notional:
+            continue
+        seen_out.add(iid)
+        out.append((iid, x["sc"], cost, x["tier"], q))
+    return out
 
 
 def _cash_out_value(cash: float, market_value: float, trading_cm: CostModel, withdraw_rate: float) -> tuple[float, float, float, float]:
@@ -1425,75 +1654,71 @@ def _run_simulation_core(
                 and float(sc["edge"]) >= cfg.buy_threshold
                 and item_matches_focus(iid, float(close_map.get(iid, 0.0)), cfg.focus)
             ]
-            if cfg.sizing_mode == "max_return":
-                # 收益最大化：优先按「预期净收益 × 置信优势」排序并集中买满可用资金（剩余零头顺延买次优）
-                candidates.sort(
-                    key=lambda kv: (
-                        max(0.0, cm.net_return(float(kv[1]["exp_ret"]), cfg.horizon)) * max(0.05, float(kv[1]["edge"])),
-                        float(kv[1]["edge"]),
-                    ),
-                    reverse=True,
-                )
-            else:
-                candidates.sort(key=lambda kv: float(kv[1]["edge"]) / max(float(kv[1]["vol"]), 0.01), reverse=True)
-            for iid, sc in candidates[:4]:
+            for iid, sc in sorted(
+                candidates,
+                key=lambda kv: (
+                    max(0.0, cm.net_return(float(kv[1]["exp_ret"]), cfg.horizon)) * max(0.05, float(kv[1]["edge"]))
+                    if cfg.sizing_mode == "max_return"
+                    else float(kv[1]["edge"]) / max(float(kv[1]["vol"]), 0.01)
+                ),
+                reverse=True,
+            )[:4]:
                 top_signals_note.append(f"{iid} (P={float(sc['p_up'])*100:.0f}%, {sc['driver']})")
 
-            chosen = candidates[:slots_free]
-            if chosen and investable_cash >= cfg.min_order_notional:
-                if cfg.sizing_mode == "max_return":
-                    sim_targets = []
-                    rem_cash = investable_cash
-                    for iid, sc in chosen:
-                        if rem_cash < cfg.min_order_notional:
-                            break
-                        t_amt = min(equity * cfg.max_single_weight, rem_cash)
-                        if t_amt >= cfg.min_order_notional:
-                            sim_targets.append((iid, sc, t_amt))
-                            rem_cash -= t_amt
-                else:
-                    raw_weights = [
-                        1.0 if cfg.sizing_mode == "equal" else max(0.01, float(sc["edge"])) / max(float(sc["vol"]), 0.01)
-                        for _, sc in chosen
-                    ]
-                    w_sum = sum(raw_weights) or 1.0
-                    sim_targets = [
-                        (iid, sc, min(equity * cfg.max_single_weight, investable_cash * (rw / w_sum)))
-                        for (iid, sc), rw in zip(chosen, raw_weights)
-                    ]
-                for iid, sc, target in sim_targets:
-                    if target >= cfg.min_order_notional:
-                        pending_buys.append(
-                            {
-                                "item_id": iid,
-                                "signal_date": d.isoformat(),
-                                "budget": target,
+            held_tier_counts: dict[str, int] = {}
+            for lot in open_lots:
+                if lot["lot_id"] not in queued_sell_ids:
+                    t = _price_tier_bucket(float(lot.get("last_price", lot["entry_raw_price"])))
+                    held_tier_counts[t] = held_tier_counts.get(t, 0) + 1
+
+            planned_buys = _plan_diversified_buys(
+                candidates,
+                close_map,
+                held_tier_counts,
+                cfg,
+                cm,
+                equity,
+                investable_cash,
+                slots_free,
+            )
+            if planned_buys:
+                tiers_hit = sorted({t for _, _, _, t, _ in planned_buys})
+                for iid, sc, target, p_tier, p_qty in planned_buys:
+                    pending_buys.append(
+                        {
+                            "item_id": iid,
+                            "signal_date": d.isoformat(),
+                            "budget": target,
+                            "p_up": sc["p_up"],
+                            "reason": f"{'[最大收益] ' if cfg.sizing_mode == 'max_return' else ''}[{PRICE_TIER_LABELS.get(p_tier, p_tier)}] P(UP)={float(sc['p_up'])*100:.1f}% · {sc['driver']}",
+                            "analysis": {
                                 "p_up": sc["p_up"],
-                                "reason": f"{'[最大收益] ' if cfg.sizing_mode == 'max_return' else ''}P(UP)={float(sc['p_up'])*100:.1f}% · {sc['driver']}",
-                                "analysis": {
-                                    "p_up": sc["p_up"],
-                                    "p_lr": sc.get("p_lr"),
-                                    "p_hgb": sc.get("p_hgb"),
-                                    "p_et": sc.get("p_et"),
-                                    "edge": sc["edge"],
-                                    "exp_ret": sc["exp_ret"],
-                                    "vol_30d": sc["vol"],
-                                    "driver": sc["driver"],
-                                    "confidence_threshold": cfg.buy_threshold,
-                                    "sizing_mode": cfg.sizing_mode,
-                                    "platform": cm.platform,
-                                    "target_budget": round(target, 2),
-                                    "portfolio_weight_pct": round(target / max(equity, 1e-6), 4),
-                                    "cash_before": round(cash, 2),
-                                    "equity_before": round(equity, 2),
-                                    "open_positions_before": len(open_lots),
-                                    "fee_rate": cm.fee_rate,
-                                    "withdraw_fee_rate": withdraw_rate,
-                                },
-                                "features": sc.get("features") or [],
-                            }
-                        )
-                note = f"模型筛出 {len(candidates)} 个高置信信号，计划分配 {len(pending_buys)} 笔买入"
+                                "p_lr": sc.get("p_lr"),
+                                "p_hgb": sc.get("p_hgb"),
+                                "p_et": sc.get("p_et"),
+                                "edge": sc["edge"],
+                                "exp_ret": sc["exp_ret"],
+                                "vol_30d": sc["vol"],
+                                "driver": sc["driver"],
+                                "confidence_threshold": cfg.buy_threshold,
+                                "sizing_mode": cfg.sizing_mode,
+                                "price_tier": p_tier,
+                                "price_tier_label": PRICE_TIER_LABELS.get(p_tier, p_tier),
+                                "diversify_tiers": cfg.diversify_tiers,
+                                "planned_qty": p_qty,
+                                "platform": cm.platform,
+                                "target_budget": round(target, 2),
+                                "portfolio_weight_pct": round(target / max(equity, 1e-6), 4),
+                                "cash_before": round(cash, 2),
+                                "equity_before": round(equity, 2),
+                                "open_positions_before": len(open_lots),
+                                "fee_rate": cm.fee_rate,
+                                "withdraw_fee_rate": withdraw_rate,
+                            },
+                            "features": sc.get("features") or [],
+                        }
+                    )
+                note = f"模型筛出 {len(candidates)} 个高置信信号，计划分配 {len(pending_buys)} 笔买入（覆盖 {len(tiers_hit)} 个价位档）"
             elif not candidates:
                 note = f"无标的达到置信阈值（≥{cfg.buy_threshold*100:.0f}%），保持观望保护资金"
             elif slots_free == 0:
@@ -2108,49 +2333,45 @@ def step_autopilot_live(
             and close_map.get(iid, 0.0) > 0
             and item_matches_focus(iid, float(close_map.get(iid, 0.0)), cfg.focus)
         ]
-        if cfg.sizing_mode == "max_return":
-            candidates.sort(
-                key=lambda kv: (
-                    max(0.0, cm.net_return(float(kv[1]["exp_ret"]), cfg.horizon)) * max(0.05, float(kv[1]["edge"])),
-                    float(kv[1]["edge"]),
-                ),
-                reverse=True,
-            )
-        else:
-            candidates.sort(key=lambda kv: float(kv[1]["edge"]) / max(float(kv[1]["vol"]), 0.01), reverse=True)
-        for iid, sc in candidates[:4]:
+        for iid, sc in sorted(
+            candidates,
+            key=lambda kv: (
+                max(0.0, cm.net_return(float(kv[1]["exp_ret"]), cfg.horizon)) * max(0.05, float(kv[1]["edge"]))
+                if cfg.sizing_mode == "max_return"
+                else float(kv[1]["edge"]) / max(float(kv[1]["vol"]), 0.01)
+            ),
+            reverse=True,
+        )[:4]:
             top_signals_note.append(f"{iid} (P={float(sc['p_up'])*100:.0f}%, {sc['driver']})")
 
-        chosen = candidates[:slots_free]
-        if chosen and investable_cash >= cfg.min_order_notional:
-            if cfg.sizing_mode == "max_return":
-                plan_targets = []
-                rem_cash = investable_cash
-                for iid, sc in chosen:
-                    if rem_cash < cfg.min_order_notional:
-                        break
-                    t_amt = min(equity * cfg.max_single_weight, rem_cash)
-                    if t_amt >= cfg.min_order_notional:
-                        plan_targets.append((iid, sc, t_amt))
-                        rem_cash -= t_amt
-            else:
-                raw_weights = [
-                    1.0 if cfg.sizing_mode == "equal" else max(0.01, float(sc["edge"])) / max(float(sc["vol"]), 0.01)
-                    for _, sc in chosen
-                ]
-                w_sum = sum(raw_weights) or 1.0
-                plan_targets = [
-                    (iid, sc, min(equity * cfg.max_single_weight, investable_cash * (rw / w_sum)))
-                    for (iid, sc), rw in zip(chosen, raw_weights)
-                ]
-            for iid, sc, planned_target in plan_targets:
+        held_tier_counts: dict[str, int] = {}
+        for lot in account["open_lots"]:
+            t = _price_tier_bucket(float(lot.get("last_price", lot["entry_raw_price"])))
+            held_tier_counts[t] = held_tier_counts.get(t, 0) + 1
+
+        plan_targets = _plan_diversified_buys(
+            candidates,
+            close_map,
+            held_tier_counts,
+            cfg,
+            cm,
+            equity,
+            investable_cash,
+            slots_free,
+        )
+        if plan_targets:
+            tiers_hit: set[str] = set()
+            total_units = 0
+            for iid, sc, planned_target, p_tier, planned_qty in plan_targets:
                 raw_px = float(close_map[iid])
                 exec_px = raw_px * cm.buy_cost_multiplier
                 cash_before = float(account["cash"])
                 target = min(planned_target, cash_before)
-                qty = math.floor(target / exec_px) if exec_px > 0 else 0
+                qty = min(planned_qty, math.floor(cash_before / exec_px)) if exec_px > 0 else 0
                 if qty < 1 or qty * exec_px < cfg.min_order_notional:
                     continue
+                tiers_hit.add(p_tier)
+                total_units += qty
                 cost_basis = qty * exec_px
                 b_fee = qty * (exec_px - raw_px)
                 account["cash"] = round(cash_before - cost_basis, 2)
@@ -2169,6 +2390,9 @@ def step_autopilot_live(
                     "driver": sc["driver"],
                     "confidence_threshold": cfg.buy_threshold,
                     "sizing_mode": cfg.sizing_mode,
+                    "price_tier": p_tier,
+                    "price_tier_label": PRICE_TIER_LABELS.get(p_tier, p_tier),
+                    "diversify_tiers": cfg.diversify_tiers,
                     "target_budget": round(target, 2),
                     "portfolio_weight_pct": round(cost_basis / max(equity, 1e-6), 4),
                     "cash_before": round(cash_before, 2),
@@ -2192,7 +2416,9 @@ def step_autopilot_live(
                     "entry_fees": round(b_fee, 2),
                     "last_price": round(raw_px, 2),
                     "entry_prob": sc["p_up"],
-                    "entry_reason": f"P(UP)={float(sc['p_up'])*100:.1f}% · {sc['driver']}",
+                    "price_tier": p_tier,
+                    "price_tier_label": PRICE_TIER_LABELS.get(p_tier, p_tier),
+                    "entry_reason": f"[{PRICE_TIER_LABELS.get(p_tier, p_tier)}] P(UP)={float(sc['p_up'])*100:.1f}% · {sc['driver']}",
                     "entry_analysis": analysis,
                     "entry_features": sc.get("features") or [],
                 }
@@ -2216,7 +2442,7 @@ def step_autopilot_live(
                         )
                     )
             account["last_step_date"] = today.isoformat()
-            note = f"执行完成：买入 {len(buys_today)} 笔，卖出 {len(sells_today)} 笔（候选 {len(candidates)}）"
+            note = f"执行完成：买入 {len(buys_today)} 笔（共 {total_units} 件，覆盖 {len(tiers_hit)} 个价位档），卖出 {len(sells_today)} 笔（候选 {len(candidates)}）"
         elif not candidates:
             note = f"当前无标的达到置信阈值（≥{cfg.buy_threshold*100:.0f}%），继续空仓/持有观望"
         elif slots_free == 0:
