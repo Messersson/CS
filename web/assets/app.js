@@ -366,6 +366,13 @@ function calcAutoY(s, x0, x1) {
       }
     });
   });
+  const aiPts = state.aiForecast && state.aiForecast.item_id === state.data?.item_id && Number(state.aiForecast.horizon) === Number(state.data?.horizon)
+    ? (state.aiForecast.forecast_curve || [])
+    : [];
+  aiPts.forEach((pt, idx) => {
+    const gi = s.histLen + idx;
+    if (gi >= lo && gi <= hi) vals.push(Number(pt.price));
+  });
   if (!vals.length) return { min: 0, max: 100 };
   let mn = Math.min(...vals);
   let mx = Math.max(...vals);
@@ -489,6 +496,29 @@ function drawPriceChart(payload) {
     ctx.globalAlpha = 1.0;
   });
 
+  // AI LLM Forecast overlay curve (pink dashed with step dots)
+  const aiCurve = state.aiForecast && state.aiForecast.item_id === payload.item_id && Number(state.aiForecast.horizon) === Number(payload.horizon)
+    ? (state.aiForecast.forecast_curve || [])
+    : [];
+  if (aiCurve.length) {
+    ctx.strokeStyle = "#f472b6";
+    ctx.lineWidth = 2.6;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(xAt(s.histLen - 1), yAt(anchorP));
+    aiCurve.forEach((pt, idx) => ctx.lineTo(xAt(s.histLen + idx), yAt(Number(pt.price))));
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#f472b6";
+    aiCurve.forEach((pt, idx) => {
+      const x = xAt(s.histLen + idx);
+      const y = yAt(Number(pt.price));
+      ctx.beginPath();
+      ctx.arc(x, y, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
   // Crosshair
   if (chartState.hoverIdx !== null && chartState.hoverIdx >= 0 && chartState.hoverIdx < s.totalLen) {
     const hi = chartState.hoverIdx;
@@ -536,14 +566,19 @@ function drawPriceChart(payload) {
     ctx.fillText(tag, lx, 16);
     lx += tag.length * 7 + 16;
   });
+  if (aiCurve.length) {
+    ctx.fillStyle = "#f472b6";
+    ctx.fillText("◆ AI预测", lx, 16);
+  }
 
   if (chartState.hoverIdx !== null && chartState.hoverIdx < s.totalLen) {
     const hi = chartState.hoverIdx;
     const dStr = s.dates[hi] || "";
+    const aiPt = hi >= s.histLen ? aiCurve[hi - s.histLen] : null;
     const txt =
       hi < s.histLen
         ? `${dStr} 实盘 ${money(s.history[hi])}`
-        : `${dStr} 预测 ${money(s.best?.forecast?.[hi - s.histLen]?.price)} [${money(s.best?.forecast?.[hi - s.histLen]?.lower)}~${money(s.best?.forecast?.[hi - s.histLen]?.upper)}]`;
+        : `${dStr} 预测 ${money(s.best?.forecast?.[hi - s.histLen]?.price)} [${money(s.best?.forecast?.[hi - s.histLen]?.lower)}~${money(s.best?.forecast?.[hi - s.histLen]?.upper)}]${aiPt ? ` · AI ${money(aiPt.price)}` : ""}`;
     ctx.textAlign = "right";
     ctx.fillStyle = theme.ink;
     ctx.fillText(txt, PAD.left + plotW, 16);
@@ -843,8 +878,95 @@ function scheduleRedrawAll() {
    Render Forecast Payload Across Overview / Flow / Models
    =========================================================================== */
 
+function renderAiPredictCard(af) {
+  const card = byId("aiPredictCard");
+  if (!card) return;
+  if (!af || af.item_id !== state.data?.item_id || Number(af.horizon) !== Number(state.data?.horizon)) {
+    card.style.display = "none";
+    return;
+  }
+  card.style.display = "block";
+  const actMap = { BUY: "建议买入", HOLD: "观望等待", SELL: "谨慎回避/减仓" };
+  const who = [af.label || af.provider_name, af.model].filter(Boolean).join(" / ");
+  byId("aiRepTitle").textContent = `✦ ${itemName(af.item_id)} · AI ${af.horizon}日走势研判`;
+  byId("aiRepSub").textContent = `${who || "AI 大模型"} · ${af.summary || ""}`;
+  byId("aiRepAttitude").textContent = `主力：${af.smart_money_attitude || "中性观望"}`;
+  const actEl = byId("aiRepAction");
+  if (actEl) {
+    actEl.textContent = actMap[af.action] || af.action || "--";
+    actEl.className = af.action === "BUY" ? "is-up" : af.action === "SELL" ? "is-down" : "";
+  }
+  byId("aiRepTarget").textContent = `${money(af.target_price)} (${signedPercent(af.expected_return)})`;
+  const netEl = byId("aiRepNet");
+  if (netEl) {
+    netEl.textContent = `${signedPercent(af.net_return_sell_fee_only)}（${String(af.platform || "BUFF").toUpperCase()}）`;
+    netEl.className = Number(af.net_return_sell_fee_only) >= 0 ? "is-up" : "is-down";
+  }
+  byId("aiRepEntry").textContent = af.entry_low && af.entry_high ? `${money(af.entry_low)} ~ ${money(af.entry_high)}` : "--";
+  byId("aiRepTpSl").textContent = `${af.take_profit ? money(af.take_profit) : "--"} / ${af.stop_loss ? money(af.stop_loss) : "--"}`;
+  byId("aiRepPos").textContent = `${af.position_fraction != null ? percent(af.position_fraction, 0) : "--"} · ${af.confidence != null ? percent(af.confidence, 0) : "--"}`;
+  byId("aiRepTrend").textContent = af.trend_analysis || af.thesis || "--";
+  byId("aiRepMoney").textContent = af.smart_money_analysis || "--";
+  byId("aiRepAdvice").textContent = af.buy_advice || af.summary || "--";
+  const bullets = [
+    ...(af.key_drivers || []).map((t) => `驱动：${t}`),
+    ...(af.risk_flags || []).map((t) => `风险：${t}`),
+    ...(af.invalidation_conditions || []).map((t) => `失效条件：${t}`),
+  ];
+  byId("aiRepBullets").innerHTML = bullets.map((t) => `<li>${escapeHtml(t)}</li>`).join("");
+}
+
+async function runOverviewAiPredict() {
+  const item = byId("itemSelect")?.value;
+  if (!item || !state.data) return;
+  const btn = byId("aiPredictBtn");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "✦ AI 推演中...";
+  }
+  setStatus("正在调用 AI 生成预测曲线与主力分析...");
+  try {
+    const horizon = byId("horizonSelect")?.value || "14";
+    const platform = byId("platformSelect")?.value || "buff";
+    const params = new URLSearchParams({
+      item,
+      horizon,
+      platform,
+      models: [...state.selectedModelIds].join(","),
+      live: byId("liveToggle")?.checked ? "1" : "0",
+    });
+    const d = await fetchJson(`/api/gpt-forecast?${params.toString()}`);
+    const rv = d.gpt_forecast || {};
+    state.aiForecast = {
+      ...rv,
+      item_id: item,
+      horizon: Number(horizon),
+    };
+    drawPriceChart(state.data);
+    renderAiPredictCard(state.aiForecast);
+    setStatus(`AI 预测已完成 · ${rv.model || ""}`);
+  } catch (err) {
+    const msg = String(err.message || err);
+    setStatus("AI 预测暂不可用");
+    if (msg.includes("尚未配置 AI") || msg.includes("配置 AI 模型")) {
+      openLlmConfigModal();
+    } else {
+      renderBanner("warningBox", "AI 预测调用失败", msg);
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "✦ AI 预测";
+    }
+  }
+}
+
 function renderForecast(payload) {
   state.data = payload;
+  if (state.aiForecast && (state.aiForecast.item_id !== payload.item_id || Number(state.aiForecast.horizon) !== Number(payload.horizon))) {
+    state.aiForecast = null;
+  }
+  renderAiPredictCard(state.aiForecast);
   const best = payload.models?.[0];
   if (!best) return;
   const plan = best.trade_plan || payload.trade_plan || {};
@@ -2874,6 +2996,12 @@ function wireEvents() {
     }
   });
   byId("gptForecastButton")?.addEventListener("click", runGptForecast);
+  byId("aiPredictBtn")?.addEventListener("click", runOverviewAiPredict);
+  byId("aiRepClearBtn")?.addEventListener("click", () => {
+    state.aiForecast = null;
+    renderAiPredictCard(null);
+    if (state.data) drawPriceChart(state.data);
+  });
   byId("llmConfigOpenBtn")?.addEventListener("click", openLlmConfigModal);
   byId("closeLlmModalBtn")?.addEventListener("click", () => byId("llmConfigModal")?.classList.remove("is-open"));
   byId("llmConfigModal")?.addEventListener("click", (e) => {

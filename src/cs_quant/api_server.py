@@ -621,6 +621,7 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         models = params.get("models", [""])[0]
         live = params.get("live", ["1"])[0] in {"1", "true", "yes", "on"}
         gpt_model = params.get("gpt_model", [""])[0].strip() or None
+        platform = params.get("platform", ["buff"])[0].strip().lower() or "buff"
         selected = [model.strip() for model in models.split(",") if model.strip()] or None
         self._send_json(
             gpt_forecast_item(
@@ -630,6 +631,7 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 selected,
                 use_live=live,
                 gpt_model=gpt_model,
+                platform=platform,
             )
         )
 

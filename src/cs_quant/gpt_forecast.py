@@ -3,13 +3,14 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .config import DEFAULT_DATA_FILE, DEFAULT_HORIZON
+from .costs import sell_fee_only_model
 from .llm_providers import call_chat_completions, get_active_llm_runtime
 from .pipeline import forecast_item
 
@@ -210,13 +211,82 @@ def _parse_json_object(raw_text: str) -> dict[str, Any]:
     raise GPTForecastError("AI 返回内容不是合法 JSON 结构，请尝试更换支持 JSON 输出的模型", status=502)
 
 
+def _align_ai_price_curve(
+    raw_curve: Any,
+    *,
+    last_price: float,
+    target_dates: list[str],
+    fallback_target: float | None = None,
+) -> list[dict[str, Any]]:
+    """把 AI 输出的价格数组规整并对齐到未来 H 个交易日，防止缺项或异常极端值炸图。"""
+    h = len(target_dates)
+    if h <= 0 or last_price <= 0:
+        return []
+    lo_cap = max(0.01, last_price * 0.65)
+    hi_cap = max(lo_cap + 0.01, last_price * 1.35)
+
+    vals: list[float] = []
+    if isinstance(raw_curve, list):
+        for item in raw_curve:
+            raw_p = item.get("price") if isinstance(item, dict) else item
+            try:
+                v = float(raw_p)
+            except (TypeError, ValueError):
+                continue
+            if v > 0:
+                vals.append(max(lo_cap, min(hi_cap, v)))
+
+    if not vals:
+        # 兜底：若模型未给数组则用目标价从 last_price 平滑线性插值
+        try:
+            tgt = float(fallback_target) if fallback_target is not None else last_price
+        except (TypeError, ValueError):
+            tgt = last_price
+        tgt = max(lo_cap, min(hi_cap, tgt if tgt > 0 else last_price))
+        vals = [last_price + (tgt - last_price) * ((i + 1) / h) for i in range(h)]
+    elif len(vals) < h:
+        # 等距重采样或末尾补平至 H 步
+        src = vals
+        out_v: list[float] = []
+        for i in range(h):
+            pos = (i / max(h - 1, 1)) * (len(src) - 1) if len(src) > 1 else 0.0
+            i0 = int(pos)
+            i1 = min(len(src) - 1, i0 + 1)
+            frac = pos - i0
+            out_v.append(src[i0] + (src[i1] - src[i0]) * frac)
+        vals = out_v
+    elif len(vals) > h:
+        vals = vals[:h]
+
+    return [
+        {"step": i + 1, "date": target_dates[i], "price": round(vals[i], 2)}
+        for i in range(h)
+    ]
+
+
+def _forecast_dates_from_payload(payload: dict[str, Any], horizon: int) -> list[str]:
+    models = payload.get("models") or []
+    for m in models:
+        fc = m.get("forecast") or []
+        if len(fc) >= horizon and all(isinstance(pt, dict) and pt.get("date") for pt in fc[:horizon]):
+            return [str(pt["date"])[:10] for pt in fc[:horizon]]
+    base_date_str = str(payload.get("as_of_price_date") or "")[:10]
+    try:
+        base_d = datetime.strptime(base_date_str, "%Y-%m-%d").date()
+    except ValueError:
+        base_d = datetime.now(timezone.utc).date()
+    return [(base_d + timedelta(days=i + 1)).isoformat() for i in range(horizon)]
+
+
 def call_configured_llm_forecast(
     compact_payload: dict[str, Any],
     *,
+    target_dates: list[str] | None = None,
+    platform: str = "buff",
     model_override: str | None = None,
-    timeout: int = 55,
+    timeout: int = 60,
 ) -> dict[str, Any]:
-    """使用用户在界面中配置并启用的任意 OpenAI 兼容服务商执行量化二次复核。"""
+    """使用用户在界面中配置并启用的任意 OpenAI 兼容服务商生成 AI 预测曲线 + 主力态度 + 购买建议。"""
     rt = get_active_llm_runtime()
     if rt is None:
         raise GPTForecastError(
@@ -224,17 +294,44 @@ def call_configured_llm_forecast(
             status=503,
         )
     use_model = str(model_override or rt["model"]).strip()
+    last_price = float(compact_payload.get("last_price") or 0.0)
+    horizon = int(compact_payload.get("horizon") or 14)
+    if not target_dates:
+        target_dates = [f"T+{i + 1}" for i in range(horizon)]
+
+    sell_cm = sell_fee_only_model(platform)
+    fee_pct = round(sell_cm.fee_rate * 100.0, 2)
+
     sys_prompt = (
-        "你是 CS2 饰品量化研究员。只能基于输入的本地量化结果、历史价格、威科夫曲线指标与风控计划做二次研判，"
-        "严禁编造外部实时价格。必须严格只返回一个 JSON 对象（不要多余说明），字段为："
-        '{"summary":"一句中文总结","action":"BUY|HOLD|SELL","plan_status":"READY|WATCH|REDUCE|BLOCKED",'
-        '"risk_level":"LOW|MEDIUM|HIGH","confidence":0.0到1.0数字,"expected_return":小数,'
-        '"target_price":数字,"position_fraction":0.0到0.5数字,"thesis":"详细中文分析理由",'
-        '"key_drivers":["驱动因素1","驱动因素2"],"risk_flags":["风险1"],'
-        '"invalidation_conditions":["失效条件1"]}。不构成投资建议。'
+        "你是资深 CS2 饰品量化与威科夫盘口研究员。只能基于输入的真实历史行情、多模型量化预测、"
+        "主力资金曲线指标与风控数据做独立研判，严禁编造外部实时价格。"
+        f"必须严格遵守市场规则：CS2 买入 0% 手续费、卖出仅扣 {platform.upper()} 平台手续费 {fee_pct}%、买入后强制 T+7 锁定 7 天内禁止卖出。"
+        "必须严格只返回一个 JSON 对象（不要任何多余说明），字段如下：\n"
+        '{"summary":"一句中文总结结论",'
+        '"action":"BUY|HOLD|SELL",'
+        '"plan_status":"READY|WATCH|REDUCE|BLOCKED",'
+        '"risk_level":"LOW|MEDIUM|HIGH",'
+        '"confidence":0.0到1.0的数字,'
+        f'"price_curve":[恰好{horizon}个未来每日预测价格数字，如 [1520.5, 1528.0, ...]],'
+        '"expected_return":期末相对当前价的毛涨跌幅小数(如0.032表示+3.2%),'
+        '"target_price":期末目标价数字,'
+        '"entry_low":建议挂单买入价下沿数字,'
+        '"entry_high":建议挂单买入价上沿数字,'
+        '"take_profit":建议止盈卖出价数字,'
+        '"stop_loss":建议止损价格数字,'
+        '"position_fraction":建议占总资金仓位比例0.0到0.3,'
+        '"trend_analysis":"2到4句大白话分析未来价格走向、节奏与关键支撑/压力位",'
+        '"smart_money_attitude":"主力态度标签（例如：低位吸筹 / 洗盘承接 / 拉升试探 / 高位派发 / 中性观望）",'
+        '"smart_money_analysis":"2到3句结合CLV、影线、波动收敛、走势节奏分析主力资金在该饰品上的态度",'
+        '"buy_advice":"切实可行的中文购买建议（明确说现在该不该买、分几批挂单、拿到多久、必须注意T+7锁定风险）",'
+        '"thesis":"综合核心论据",'
+        '"key_drivers":["驱动因素1","驱动因素2","驱动因素3"],'
+        '"risk_flags":["风险1","风险2"],'
+        '"invalidation_conditions":["判断失效条件1"]}。不构成投资建议。'
     )
     user_prompt = (
-        "请对以下 CS2 饰品量化预测结果进行二次复核，并严格按要求输出 JSON：\n"
+        f"当前饰品：{compact_payload.get('item_id')}，当前真实价格：¥{last_price:.2f}，预测未来 {horizon} 天。\n"
+        "请结合以下真实历史行情与量化指标给出 AI 预测价格曲线、价格走向分析、主力资金态度与切实购买建议（严格只返回 JSON）：\n"
         + json.dumps(compact_payload, ensure_ascii=False)
     )
     try:
@@ -247,17 +344,37 @@ def call_configured_llm_forecast(
                 {"role": "user", "content": user_prompt},
             ],
             timeout=timeout,
-            temperature=0.2,
-            max_tokens=1200,
+            temperature=0.25,
+            max_tokens=1600,
             json_mode=True,
         )
     except RuntimeError as exc:
         raise GPTForecastError(str(exc), status=502) from exc
 
     analysis = _parse_json_object(content)
+    curve = _align_ai_price_curve(
+        analysis.get("price_curve"),
+        last_price=last_price,
+        target_dates=target_dates,
+        fallback_target=analysis.get("target_price"),
+    )
+    end_price = float(curve[-1]["price"]) if curve else last_price
+    gross_ret = (end_price - last_price) / last_price if last_price > 0 else 0.0
+    net_ret_sell_only = sell_cm.net_return(gross_ret, horizon)
+
+    analysis["forecast_curve"] = curve
+    analysis["target_price"] = round(end_price, 2)
+    analysis["expected_return"] = round(gross_ret, 4)
+    analysis["net_return_sell_fee_only"] = round(net_ret_sell_only, 4)
+    analysis["sell_fee_rate"] = round(sell_cm.fee_rate, 4)
+    analysis["platform"] = sell_cm.platform
     analysis.setdefault("action", "HOLD")
     analysis.setdefault("plan_status", "WATCH")
     analysis.setdefault("risk_level", "MEDIUM")
+    analysis.setdefault("smart_money_attitude", "中性观望")
+    analysis.setdefault("trend_analysis", str(analysis.get("thesis") or analysis.get("summary") or ""))
+    analysis.setdefault("smart_money_analysis", "")
+    analysis.setdefault("buy_advice", str(analysis.get("summary") or ""))
     analysis.setdefault("key_drivers", [])
     analysis.setdefault("risk_flags", [])
     analysis.setdefault("invalidation_conditions", [])
@@ -277,6 +394,7 @@ def gpt_forecast_item(
     selected_models: list[str] | None = None,
     use_live: bool = False,
     gpt_model: str | None = None,
+    platform: str = "buff",
 ) -> dict[str, Any]:
     quant_payload = forecast_item(
         item_id,
@@ -286,10 +404,17 @@ def gpt_forecast_item(
         use_live=use_live,
     )
     compact_payload = _compact_quant_payload(quant_payload)
-    analysis = call_configured_llm_forecast(compact_payload, model_override=gpt_model)
+    target_dates = _forecast_dates_from_payload(quant_payload, int(quant_payload["horizon"]))
+    analysis = call_configured_llm_forecast(
+        compact_payload,
+        target_dates=target_dates,
+        platform=platform,
+        model_override=gpt_model,
+    )
     return {
         "item_id": item_id,
         "horizon": quant_payload["horizon"],
+        "last_price": quant_payload["last_price"],
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "quant": compact_payload,
         "gpt_forecast": analysis,

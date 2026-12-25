@@ -80,3 +80,19 @@ def test_save_requires_base_url_for_custom(tmp_path: Path) -> None:
             api_key="sk-test",
             path=tmp_path / "llm.json",
         )
+
+
+def test_align_ai_price_curve_bounds_and_interpolation() -> None:
+    dates = [f"2026-12-{d:02d}" for d in range(1, 8)]
+    # Clamps wild outliers to ±35% and resamples short list to exact horizon length
+    curve = gpt_forecast._align_ai_price_curve([1000, 99999, 100], last_price=1000.0, target_dates=dates)
+    assert len(curve) == 7
+    assert curve[0]["date"] == "2026-12-01"
+    assert curve[-1]["date"] == "2026-12-07"
+    assert all(650.0 <= pt["price"] <= 1350.0 for pt in curve)
+
+    # Empty curve smoothly interpolates from last_price to target_price
+    curve2 = gpt_forecast._align_ai_price_curve(None, last_price=1000.0, target_dates=dates, fallback_target=1070.0)
+    assert len(curve2) == 7
+    assert curve2[-1]["price"] == 1070.0
+    assert curve2[0]["price"] == 1010.0

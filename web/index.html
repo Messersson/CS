@@ -127,11 +127,48 @@
               </div>
               <div class="chart-tools">
                 <span class="chart-hint">滚轮缩放 · Shift 纵轴 · 拖拽平移 · 双击复位</span>
+                <button id="aiPredictBtn" class="btn ai-predict-btn" style="height:26px;padding:0 11px;font-size:11.5px" type="button">✦ AI 预测</button>
                 <button id="chartReset" class="btn btn-ghost" style="height:26px;padding:0 10px;font-size:11px" type="button" hidden>复位</button>
               </div>
             </div>
             <div class="chart-frame">
               <canvas id="priceChart" width="1100" height="440"></canvas>
+            </div>
+            <div id="aiPredictCard" class="ai-report-card" style="display:none">
+              <div class="card-head" style="margin-bottom:8px">
+                <div>
+                  <h4 style="margin:0;font-size:13.5px" id="aiRepTitle">✦ AI 价格走向 · 主力态度 · 购买建议</h4>
+                  <span class="card-sub" id="aiRepSub">--</span>
+                </div>
+                <div style="display:flex;gap:6px;align-items:center">
+                  <span class="pill ai-attitude-pill" id="aiRepAttitude">--</span>
+                  <button id="aiRepClearBtn" class="btn btn-ghost" style="height:24px;padding:0 8px;font-size:11px" type="button">清除 AI 曲线</button>
+                </div>
+              </div>
+              <div class="grid-auto-stats" style="margin-bottom:10px">
+                <div class="stat-box"><span>AI 动作结论</span><b id="aiRepAction">--</b></div>
+                <div class="stat-box"><span>AI 目标价 / 毛涨跌</span><b id="aiRepTarget">--</b></div>
+                <div class="stat-box"><span>扣卖出费后净收益</span><b id="aiRepNet">--</b></div>
+                <div class="stat-box"><span>建议挂单入场区间</span><b id="aiRepEntry">--</b></div>
+                <div class="stat-box"><span>止盈 / 止损</span><b id="aiRepTpSl">--</b></div>
+                <div class="stat-box"><span>建议仓位 / 置信度</span><b id="aiRepPos">--</b></div>
+              </div>
+              <div class="ai-report-grid">
+                <div class="ai-report-block">
+                  <h5>价格走向分析</h5>
+                  <p id="aiRepTrend">--</p>
+                </div>
+                <div class="ai-report-block">
+                  <h5>主力资金态度与依据</h5>
+                  <p id="aiRepMoney">--</p>
+                </div>
+                <div class="ai-report-block ai-report-advice">
+                  <h5>切实购买建议（含 T+7 锁定考量）</h5>
+                  <p id="aiRepAdvice">--</p>
+                </div>
+              </div>
+              <ul id="aiRepBullets" class="evidence-list" style="margin-top:8px"></ul>
+              <p class="card-sub" style="margin:6px 0 0;font-size:11px">注：AI 预测曲线（图中粉色虚线）由所选大模型基于本地真实 K 线、威科夫指标与多模型结果综合研判生成，仅作辅助参考，不替代历史统计回测与 T+7 交易风控纪律。</p>
             </div>
           </article>
 
