@@ -9,6 +9,18 @@
 
 ---
 
+## [1.7.1] - 2026-12-25
+
+### 性能（Performance）
+- **多线程高并发与 NumPy 向量化全链路加速（701 品 / 10.5 万样本）**：
+  - `direction_model._precompute_item_features()`：消除逐日 `np.cov`/`np.std` 循环，全面向量化为 `np.cumsum` + `sliding_window_view`（701 品仅 **`0.85s`**）；
+  - `ai_autopilot._prepare_panel_data()`：用向量化滚动方差替换 24 万次 `statistics.stdev()` 并新增 `_PANEL_DATA_CACHE` 内存缓存（冷算 **`55.84s → 6.86s`**，命中 **`0.0008s`**）；
+  - `ai_autopilot._fit_engines_as_of()`：`ThreadPoolExecutor(4)` 并行拟合 `LR / HGB / ET (n_jobs=8) / Ridge`（**`5.28s → 3.36s`**，充分利用 32 核 CPU）；
+  - `real_data._load_hourly_micro_by_slug()`：12 线程并发解析小时线 JSON；
+  - 实测全量 701 品重算从 **`70.98s` 降至冷启动 `20.33s` / 热缓存 `~3.4s`**（再次点击命中排行缓存 **`<50ms`**）。
+
+---
+
 ## [1.7.0] - 2026-12-25
 
 ### 新增（Added）

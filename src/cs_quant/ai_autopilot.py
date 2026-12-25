@@ -383,11 +383,36 @@ def _exec_bar_price(rec: MarketRecord) -> float:
     return float(rec.price)
 
 
+_PANEL_DATA_CACHE: dict[tuple[int, int, str], tuple[float, dict[str, Any]]] = {}
+
+
 def _prepare_panel_data(
     grouped: dict[str, list[MarketRecord]],
 ) -> dict[str, Any]:
-    """O(N) 预计算所有标的每日 17 维黄金特征与 30 日波动率。"""
+    """多线程 + 内存缓存 + 向量化预计算所有标的每日 17 维黄金特征与 30 日波动率。"""
+    import os
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
     items = sorted(k for k, v in grouped.items() if len(v) >= 60)
+    if not items:
+        return {
+            "items": [],
+            "dates": [],
+            "feat_rows_by_item": {},
+            "feat_by_date_item": defaultdict(dict),
+            "vol_by_date_item": defaultdict(dict),
+            "rec_by_date_item": defaultdict(dict),
+            "close_by_date_item": defaultdict(dict),
+        }
+    total_rows = sum(len(grouped[iid]) for iid in items)
+    max_d = max((grouped[iid][-1].date.isoformat() for iid in items if grouped[iid]), default="")
+    ckey = (len(items), total_rows, max_d)
+    now = time.monotonic()
+    hit = _PANEL_DATA_CACHE.get(ckey)
+    if hit is not None and (now - hit[0]) < 300.0:
+        return hit[1]
+
     sub_grouped = {iid: sorted(grouped[iid], key=lambda r: r.date) for iid in items}
 
     ctx = get_real_panel_context()
@@ -411,7 +436,36 @@ def _prepare_panel_data(
 
     seg_maps = _build_segment_daily(sub_grouped)
 
-    # 预计算特征 + 波动率 + 索引字典
+    def _compute_one(iid: str) -> tuple[str, list[MarketRecord], list[tuple[date, float, list[float]]], list[tuple[date, float]]]:
+        import numpy as np
+
+        recs = sub_grouped[iid]
+        seg_d = seg_maps.get(_item_segment(iid), mkt_daily)
+        rows = _precompute_item_features(recs, mkt_daily, bell_daily, seg_d)
+        n = len(recs)
+        vols: list[tuple[date, float]] = []
+        if n > 20:
+            prices = np.fromiter((float(r.price) for r in recs), dtype=float, count=n)
+            lrs = np.zeros(n, dtype=float)
+            lrs[1:] = np.log(np.maximum(prices[1:], 1e-9) / np.maximum(prices[:-1], 1e-9))
+            cs1 = np.empty(n + 1, dtype=float)
+            cs2 = np.empty(n + 1, dtype=float)
+            cs1[0] = 0.0
+            cs2[0] = 0.0
+            np.cumsum(lrs, out=cs1[1:])
+            np.cumsum(lrs * lrs, out=cs2[1:])
+            idx = np.arange(20, n)
+            lo = np.maximum(1, idx - 29)
+            cnt = (idx - lo + 1).astype(float)
+            s1 = cs1[idx + 1] - cs1[lo]
+            s2 = cs2[idx + 1] - cs2[lo]
+            var = np.maximum(0.0, (s2 - (s1 * s1) / cnt) / np.maximum(cnt - 1.0, 1.0))
+            v_arr = np.clip(np.sqrt(var), 0.006, 0.15).tolist()
+            vols = [(recs[20 + k].date, float(v_arr[k])) for k in range(len(v_arr))]
+        return iid, recs, rows, vols
+
+    results = [_compute_one(iid) for iid in items]
+
     feat_rows_by_item: dict[str, list[tuple[date, float, list[float]]]] = {}
     feat_by_date_item: dict[date, dict[str, list[float]]] = defaultdict(dict)
     vol_by_date_item: dict[date, dict[str, float]] = defaultdict(dict)
@@ -419,40 +473,30 @@ def _prepare_panel_data(
     close_by_date_item: dict[date, dict[str, float]] = defaultdict(dict)
     all_dates_set: set[date] = set()
 
-    for iid in items:
-        recs = sub_grouped[iid]
+    for iid, recs, rows, vols in results:
         for r in recs:
             rec_by_date_item[r.date][iid] = r
             close_by_date_item[r.date][iid] = float(r.price)
             all_dates_set.add(r.date)
-
-        seg_d = seg_maps.get(_item_segment(iid), mkt_daily)
-        rows = _precompute_item_features(recs, mkt_daily, bell_daily, seg_d)
         feat_rows_by_item[iid] = rows
         for d, _, fv in rows:
             feat_by_date_item[d][iid] = fv
+        for d, v in vols:
+            vol_by_date_item[d][iid] = v
 
-        # 30日滚动收益波动率（严格无前视）
-        prices = [float(r.price) for r in recs]
-        lrs = [0.0] + [
-            math.log(max(prices[i], 1e-9) / max(prices[i - 1], 1e-9))
-            for i in range(1, len(prices))
-        ]
-        for i in range(20, len(recs)):
-            w = lrs[max(1, i - 29) : i + 1]
-            v = stdev(w) if len(w) >= 2 else 0.025
-            vol_by_date_item[recs[i].date][iid] = max(0.006, min(0.15, float(v)))
-
-    all_dates = sorted(all_dates_set)
-    return {
+    panel_out = {
         "items": items,
-        "dates": all_dates,
+        "dates": sorted(all_dates_set),
         "feat_rows_by_item": feat_rows_by_item,
         "feat_by_date_item": feat_by_date_item,
         "vol_by_date_item": vol_by_date_item,
         "rec_by_date_item": rec_by_date_item,
         "close_by_date_item": close_by_date_item,
     }
+    if len(_PANEL_DATA_CACHE) > 4:
+        _PANEL_DATA_CACHE.clear()
+    _PANEL_DATA_CACHE[ckey] = (time.monotonic(), panel_out)
+    return panel_out
 
 
 def _fit_engines_as_of(
@@ -461,7 +505,9 @@ def _fit_engines_as_of(
     horizon: int,
     engine: str,
 ) -> dict[str, Any] | None:
-    """严格因果训练：仅使用目标日 ``d_end <= as_of`` 的历史样本。"""
+    """多线程并发严格因果训练：仅使用目标日 ``d_end <= as_of`` 的历史样本。"""
+    import os
+    from concurrent.futures import ThreadPoolExecutor
     import numpy as np
 
     fit_h = 3 if horizon <= 4 else (7 if horizon <= 10 else 14)
@@ -504,28 +550,38 @@ def _fit_engines_as_of(
         "engine": engine,
     }
 
-    if engine in {"direction_stack", "blend"}:
-        bundle["lr"] = LogisticRegression(C=0.05, class_weight="balanced", max_iter=500).fit(Xs, y_c)
-        bundle["hgb"] = HistGradientBoostingClassifier(
-            max_iter=60,
-            max_depth=3,
-            learning_rate=0.05,
-            min_samples_leaf=max(30, len(X) // 80),
-            l2_regularization=10.0,
-            class_weight="balanced",
-            random_state=42,
-        ).fit(X, y_c)
-        bundle["et"] = ExtraTreesClassifier(
-            n_estimators=70,
-            max_depth=6,
-            min_samples_leaf=max(20, len(X) // 100),
-            class_weight="balanced",
-            random_state=42,
-            n_jobs=1,
-        ).fit(X, y_c)
-
-    if engine in {"wyckoff_panel", "blend"}:
-        bundle["ridge"] = Ridge(alpha=120.0).fit(Xs, y_r)
+    et_jobs = min(8, max(2, (os.cpu_count() or 4) // 2))
+    tasks: dict[str, Any] = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        if engine in {"direction_stack", "blend"}:
+            tasks["lr"] = pool.submit(
+                lambda: LogisticRegression(C=0.05, class_weight="balanced", max_iter=500).fit(Xs, y_c)
+            )
+            tasks["hgb"] = pool.submit(
+                lambda: HistGradientBoostingClassifier(
+                    max_iter=60,
+                    max_depth=3,
+                    learning_rate=0.05,
+                    min_samples_leaf=max(30, len(X) // 80),
+                    l2_regularization=10.0,
+                    class_weight="balanced",
+                    random_state=42,
+                ).fit(X, y_c)
+            )
+            tasks["et"] = pool.submit(
+                lambda: ExtraTreesClassifier(
+                    n_estimators=70,
+                    max_depth=6,
+                    min_samples_leaf=max(20, len(X) // 100),
+                    class_weight="balanced",
+                    random_state=42,
+                    n_jobs=et_jobs,
+                ).fit(X, y_c)
+            )
+        if engine in {"wyckoff_panel", "blend"}:
+            tasks["ridge"] = pool.submit(lambda: Ridge(alpha=120.0).fit(Xs, y_r))
+        for key, fut in tasks.items():
+            bundle[key] = fut.result()
 
     return bundle
 

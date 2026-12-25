@@ -270,25 +270,23 @@ def _load_hourly_micro_by_slug(hourly_dir: Path = HOURLY_CACHE_DIR) -> dict[str,
         entries = sorted(hourly_dir.glob("*.json"))
     except OSError:
         return out
-    for path in entries:
+    def _parse_hourly_one(path: Path) -> tuple[str, int, dict[str, dict[str, float]]] | None:
         key = str(path.resolve())
         try:
             st = path.stat()
         except OSError:
-            continue
+            return None
         cached = _HOURLY_MICRO_CACHE.get(key)
         if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
             _, _, slug, bar_count, micro = cached
-            if bar_count > 0:
-                out[slug] = (bar_count, micro)
-            continue
+            return (slug, bar_count, micro) if bar_count > 0 else None
         stem = path.stem
         parts = stem.split("_")
         slug = "_".join(parts[:-3]) if len(parts) >= 4 else stem
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            continue
+            return None
         bars = payload.get("bars") if isinstance(payload, dict) else None
         if isinstance(bars, list) and bars:
             micro = aggregate_hourly_microstructure(bars)
@@ -297,8 +295,16 @@ def _load_hourly_micro_by_slug(hourly_dir: Path = HOURLY_CACHE_DIR) -> dict[str,
             micro = {}
             bar_count = 0
         _HOURLY_MICRO_CACHE[key] = (st.st_mtime_ns, st.st_size, slug, bar_count, micro)
-        if bar_count > 0:
-            out[slug] = (bar_count, micro)
+        return (slug, bar_count, micro) if bar_count > 0 else None
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    workers = min(12, max(2, os.cpu_count() or 4))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for item in pool.map(_parse_hourly_one, entries):
+            if item is not None:
+                slug, bar_count, micro = item
+                out[slug] = (bar_count, micro)
     return out
 
 
