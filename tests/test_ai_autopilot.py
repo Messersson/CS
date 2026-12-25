@@ -506,6 +506,12 @@ def test_autopilot_wallet_deposit_and_withdraw_fee(tmp_path: Path) -> None:
     assert s2["wallet"]["total_withdrawn_gross"] == 1000.0
     assert s2["wallet"]["total_withdrawn_net"] == 990.0
 
+    # Conservation check: wallet balance is counted in total assets (no fake -1000 loss)
+    assert s2["summary"]["total_with_wallet_equity"] == 6990.0
+    assert s2["summary"]["in_platform_with_wallet_pnl"] == -10.0
+    assert s2["summary"]["cash_out_with_wallet_equity"] == 6930.0  # 6000*0.99 + 990
+    assert s2["summary"]["cash_out_with_wallet_pnl"] == -70.0  # exact 1% fee on 7000
+
     # Cannot withdraw more than available cash
     with pytest.raises(ValueError, match="可用现金不足"):
         withdraw_from_autopilot(99999.0, grouped=grouped, path=ledger)

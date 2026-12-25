@@ -2349,9 +2349,20 @@ function renderAutopilot(ap, mode = "sim") {
   byId("apSubtitle").textContent = `${isLive ? "持续托管账户（已持久化）" : "历史真实演练"} · ${engName} · 标的池 ${s.universe_size ?? 0} 品 · 窗口 ${s.window_start || "--"} ~ ${s.window_end || "--"}`;
   byId("apCostSummaryPill").textContent = `${(s.platform || "buff").toUpperCase()} 交易${percent(s.fee_rate ?? 0.025, 2)} · 提现${percent(s.withdraw_fee_rate ?? 0.01, 2)} · T+${s.trade_lock_days ?? 7}`;
 
-  const shownEquity = Number(useCashOut ? (s.cash_out_equity ?? s.final_equity) : s.final_equity);
-  const shownPnl = Number(useCashOut ? (s.cash_out_pnl ?? s.net_pnl) : s.net_pnl);
-  const shownRet = Number(useCashOut ? (s.cash_out_return ?? s.total_return) : s.total_return);
+  const w = ap.wallet || null;
+  const walletBal = isLive ? Number(s.wallet_balance ?? w?.wallet_balance ?? 0) : 0;
+  const totalDep = isLive ? Number(s.total_deposited ?? w?.total_deposited ?? s.initial_capital ?? 0) : Number(s.initial_capital ?? 0);
+  const inPlatEq = Number(s.final_equity ?? 0);
+  const inPlatWithWalletEq = Number(s.total_with_wallet_equity ?? (inPlatEq + walletBal));
+  const inPlatPnl = isLive ? Number(s.in_platform_with_wallet_pnl ?? s.net_pnl ?? 0) : Number(s.net_pnl ?? 0);
+  const inPlatRet = isLive ? Number(s.in_platform_with_wallet_return ?? s.total_return ?? 0) : Number(s.total_return ?? 0);
+  const cashOutWithWalletEq = Number(s.cash_out_with_wallet_equity ?? (Number(s.cash_out_equity ?? inPlatEq) + walletBal));
+  const cashOutPnl = isLive ? Number(s.cash_out_with_wallet_pnl ?? s.cash_out_pnl ?? s.net_pnl ?? 0) : Number(s.cash_out_pnl ?? s.net_pnl ?? 0);
+  const cashOutRet = isLive ? Number(s.cash_out_with_wallet_return ?? s.cash_out_return ?? s.total_return ?? 0) : Number(s.cash_out_return ?? s.total_return ?? 0);
+
+  const shownEquity = useCashOut ? cashOutWithWalletEq : inPlatWithWalletEq;
+  const shownPnl = useCashOut ? cashOutPnl : inPlatPnl;
+  const shownRet = useCashOut ? cashOutRet : inPlatRet;
   const shownBenchRet = Number(useCashOut ? (s.benchmark_cash_out_return ?? s.benchmark_return) : s.benchmark_return);
   const shownExcess = Number(useCashOut ? (s.cash_out_excess_return ?? s.excess_return) : s.excess_return);
   const shownFees = Number(useCashOut ? (s.all_in_fees ?? s.total_fees_paid) : s.total_fees_paid);
@@ -2394,25 +2405,54 @@ function renderAutopilot(ap, mode = "sim") {
   const invVal = s.market_value != null
     ? Number(s.market_value)
     : Math.max(0, Number(s.final_equity ?? 0) - cashVal);
-  const grossTotal = Math.max(cashVal + invVal, 1e-6);
+  const grossTotal = Math.max(cashVal + invVal + walletBal, 1e-6);
   const cashPct = Math.max(0, Math.min(100, (cashVal / grossTotal) * 100));
   const invPct = Math.max(0, Math.min(100, (invVal / grossTotal) * 100));
-  byId("apWindowLabel").textContent = `${s.trading_days ?? 0} 天 · ${useCashOut ? "提现到手" : "场内账面"}`;
+  const walletPct = Math.max(0, Math.min(100, (walletBal / grossTotal) * 100));
+  byId("apWindowLabel").textContent = `${s.trading_days ?? 0} 天 · ${useCashOut ? "提现到手" : "含钱包账面"}`;
   byId("apFinalEquity").textContent = money(shownEquity);
   if (byId("apCashBar")) byId("apCashBar").style.width = `${cashPct.toFixed(1)}%`;
   if (byId("apInvBar")) byId("apInvBar").style.width = `${invPct.toFixed(1)}%`;
+  if (byId("apWalletBarSeg")) byId("apWalletBarSeg").style.width = `${walletPct.toFixed(1)}%`;
   if (byId("apCashAsset")) byId("apCashAsset").textContent = `${money(cashVal)} (${cashPct.toFixed(1)}%)`;
   if (byId("apInvAsset")) byId("apInvAsset").textContent = `${money(invVal)} (${invPct.toFixed(1)}%)`;
+  if (byId("apWalletAsset")) {
+    byId("apWalletAsset").textContent = isLive
+      ? `${money(walletBal)} (${walletPct.toFixed(1)}%)`
+      : "仅持续托管";
+  }
+  if (byId("apJumpWalletBtn")) {
+    byId("apJumpWalletBtn").style.display = isLive ? "" : "none";
+  }
   byId("apEquityFoot").textContent = useCashOut
-    ? `初始 ${money(s.initial_capital)} · 场内 ${money(s.final_equity)} · 提现费 ${money(s.withdraw_fee)}`
-    : `初始 ${money(s.initial_capital)}`;
+    ? `场内 ${money(inPlatEq)} · 钱包 ${money(walletBal)} · 预估提现费 ${money(s.withdraw_fee)}`
+    : isLive
+      ? `累计充入 ${money(totalDep)} · 场内 ${money(inPlatEq)} · 钱包 ${money(walletBal)}`
+      : `初始 ${money(s.initial_capital)}`;
 
   const pnlEl = byId("apNetPnl");
   pnlEl.textContent = `${shownPnl >= 0 ? "+" : ""}${money(shownPnl)}`;
   pnlEl.className = `kpi-value ${shownPnl > 0 ? "is-up" : shownPnl < 0 ? "is-down" : ""}`;
   byId("apTilePnl").className = `kpi-tile ${shownPnl > 0 ? "tone-up" : shownPnl < 0 ? "tone-down" : ""}`;
   byId("apReturnBadge").textContent = signedPercent(shownRet);
+  if (byId("apQuickBasisToggle")) {
+    byId("apQuickBasisToggle").textContent = useCashOut ? "提现到手 ⇄" : "场内账面 ⇄";
+  }
   byId("apPnlSplit").textContent = `已实现 ${money(s.realized_pnl)} · 浮动 ${money(s.unrealized_pnl)}`;
+  const awEl = byId("apAfterWithdrawLine");
+  if (awEl) {
+    const estExitFeeTip = Number(s.liquidation_trade_fee || 0) + Number(s.liquidation_slippage || 0);
+    const paidWFee = Number(s.total_withdraw_fees_paid ?? w?.total_withdraw_fees_paid ?? 0);
+    if (useCashOut) {
+      const cls = inPlatPnl > 0 ? "is-up" : inPlatPnl < 0 ? "is-down" : "";
+      awEl.innerHTML = `场内账面盈亏 <b class="${cls}">${inPlatPnl >= 0 ? "+" : ""}${money(inPlatPnl)} (${signedPercent(inPlatRet)})</b>`;
+      awEl.title = `若不提现，当前场内（现金+饰品）+ 钱包合计 ${money(inPlatWithWalletEq)}；累计充入 ${money(totalDep)}`;
+    } else {
+      const cls = cashOutPnl > 0 ? "is-up" : cashOutPnl < 0 ? "is-down" : "";
+      awEl.innerHTML = `提现后净盈亏 <b class="${cls}">${cashOutPnl >= 0 ? "+" : ""}${money(cashOutPnl)} (${signedPercent(cashOutRet)})</b>`;
+      awEl.title = `假设此刻全部卖出并提现至钱包预计到手 ${money(cashOutWithWalletEq)}（已含在仓预计卖出费 ${money(estExitFeeTip)} + 剩余提现费 ${money(s.withdraw_fee)} + 已实付提现费 ${money(paidWFee)}）`;
+    }
+  }
 
   const exEl = byId("apExcessReturn");
   exEl.textContent = signedPercent(shownExcess);
@@ -2437,7 +2477,6 @@ function renderAutopilot(ap, mode = "sim") {
   byId("apLockBlocks").textContent = `${s.t7_lock_blocks ?? 0} 次`;
 
   // Wallet summary (external wallet ⇄ platform account)
-  const w = ap.wallet || null;
   if (byId("apWalletBar")) byId("apWalletBar").style.display = isLive && w ? "" : "none";
   if (w) {
     if (byId("apWalletBalance")) byId("apWalletBalance").textContent = money(w.wallet_balance);
@@ -3057,6 +3096,22 @@ function wireEvents() {
   byId("apPlatform")?.addEventListener("change", syncAutopilotPlatformFees);
   byId("apPnlBasis")?.addEventListener("change", () => {
     if (state.autopilotData) renderAutopilot(state.autopilotData, state.autopilotMode);
+  });
+  byId("apQuickBasisToggle")?.addEventListener("click", () => {
+    const sel = byId("apPnlBasis");
+    if (!sel) return;
+    sel.value = sel.value === "cash_out" ? "in_platform" : "cash_out";
+    if (state.autopilotData) renderAutopilot(state.autopilotData, state.autopilotMode);
+  });
+  byId("apJumpWalletBtn")?.addEventListener("click", () => {
+    const bar = byId("apWalletBar");
+    if (bar) {
+      bar.scrollIntoView({ behavior: "smooth", block: "center" });
+      bar.classList.remove("is-highlight");
+      void bar.offsetWidth;
+      bar.classList.add("is-highlight");
+    }
+    setTimeout(() => byId("apWalletAmount")?.focus(), 250);
   });
   byId("apRunSimBtn")?.addEventListener("click", runAutopilotSimulation);
   byId("apStepLiveBtn")?.addEventListener("click", stepAutopilotLive);

@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.8.1" />
   </head>
   <body>
     <!-- 顶部全局命令栏（替代占空间的侧栏） -->
@@ -773,18 +773,21 @@
                 <div class="ap-split-bar">
                   <i id="apCashBar" class="ap-bar-cash" style="width:100%"></i>
                   <i id="apInvBar" class="ap-bar-inv" style="width:0%"></i>
+                  <i id="apWalletBarSeg" class="ap-bar-wallet" style="width:0%"></i>
                 </div>
                 <div class="ap-split-legend">
                   <span>现金资产 <b id="apCashAsset">--</b></span>
                   <span>仓库饰品 <b id="apInvAsset">--</b></span>
+                  <span><span class="ap-wallet-label">外部钱包 <button id="apJumpWalletBtn" class="ap-inline-link" type="button" title="定位到外部钱包充值/提现操作栏">充/提</button></span><b id="apWalletAsset">--</b></span>
                 </div>
               </div>
               <div class="kpi-foot" id="apEquityFoot">初始 --</div>
             </div>
             <div class="kpi-tile" id="apTilePnl">
-              <div class="kpi-label"><span>扣费净盈亏</span><span id="apReturnBadge">--</span></div>
+              <div class="kpi-label"><span>扣费净盈亏</span><span class="ap-pnl-label-right"><button id="apQuickBasisToggle" class="ap-basis-pill" type="button" title="一键切换主口径：场内账面 ⇄ 提现到手">场内账面 ⇄</button><span id="apReturnBadge">--</span></span></div>
               <div class="kpi-value" id="apNetPnl">--</div>
               <div class="kpi-foot" id="apPnlSplit">已实现 -- · 未实现 --</div>
+              <div class="ap-after-withdraw" id="apAfterWithdrawLine">提现后净盈亏 --</div>
             </div>
             <div class="kpi-tile" id="apTileAlpha">
               <div class="kpi-label"><span>跑赢等权基准（超额）</span><span id="apBenchReturn">--</span></div>
@@ -1175,6 +1178,6 @@
       </div>
     </div>
 
-    <script src="/assets/app.js"></script>
+    <script src="/assets/app.js?v=1.8.1"></script>
   </body>
 </html>

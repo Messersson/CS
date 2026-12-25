@@ -9,6 +9,17 @@
 
 ---
 
+## [1.8.1] - 2026-12-25
+
+### 修复与优化（Fixed / Improved）
+- **AI 托管账户总资产与盈亏卡片补齐「外部钱包余额」与「提现后净盈亏」**：
+  - `账户总资产` 卡片新增绿色 **`外部钱包`** 分段条与金额行（含 `充/提` 一键定位按钮），汇总口径同时覆盖 `现金 + 仓库饰品 + 外部钱包`，避免提现后误显示虚假亏损；
+  - `扣费净盈亏` 卡片常驻显示 **`提现后净盈亏`**（及悬停费用拆解），并新增 **`场内账面 ⇄ 提现到手`** 卡片内一键切换胶囊，无需再从参数栏或底部对比表中寻找；
+  - `ai_autopilot._attach_fee_and_cashout()` 新增 `total_with_wallet_equity`、`in_platform_with_wallet_pnl`、`cash_out_with_wallet_equity`、`cash_out_with_wallet_pnl` 字段（已提现至钱包的资金不重复扣提现费）；
+  - `api_server._send_static()` 为 HTML/CSS/JS 增加 `Cache-Control: no-store, must-revalidate` 并引入 `?v=1.8.1` 版本参数，防止浏览器加载旧版前端缓存。
+
+---
+
 ## [1.8.0] - 2026-12-25
 
 ### 新增（Added）

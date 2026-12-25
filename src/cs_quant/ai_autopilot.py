@@ -950,6 +950,7 @@ def _attach_fee_and_cashout(
     equity_curve: list[dict[str, Any]],
     closed_trades: list[dict[str, Any]],
     open_positions: list[dict[str, Any]],
+    wallet: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
     """在账户汇总上精确拆分平台交易费、滑点费、持仓变现费及提现手续费，并计算真实落袋净值。"""
     initial = float(summary.get("initial_capital", cfg.initial_capital))
@@ -989,6 +990,17 @@ def _attach_fee_and_cashout(
     cash_out_ret = cash_out_pnl / initial if initial > 0 else 0.0
     bench_out_ret = (bench_out_eq - initial) / initial if initial > 0 else 0.0
 
+    # 外部钱包协同口径：已提现至钱包的资金不重复计提现费，也不误计为亏损
+    wallet_bal = float((wallet or {}).get("wallet_balance", 0.0))
+    total_dep = float((wallet or {}).get("total_deposited", initial)) or initial
+    paid_w_fees = float((wallet or {}).get("total_withdraw_fees_paid", 0.0))
+    total_with_wallet_eq = cash + mv + wallet_bal
+    in_plat_wallet_pnl = total_with_wallet_eq - total_dep
+    in_plat_wallet_ret = in_plat_wallet_pnl / total_dep if total_dep > 0 else 0.0
+    cash_out_with_wallet_eq = cash_out_eq + wallet_bal
+    cash_out_with_wallet_pnl = cash_out_with_wallet_eq - total_dep
+    cash_out_with_wallet_ret = cash_out_with_wallet_pnl / total_dep if total_dep > 0 else 0.0
+
     summary.update(
         {
             "fee_rate": round(trading_cm.fee_rate, 4),
@@ -1007,12 +1019,21 @@ def _attach_fee_and_cashout(
             "cash_out_equity": round(cash_out_eq, 2),
             "cash_out_pnl": round(cash_out_pnl, 2),
             "cash_out_return": round(cash_out_ret, 4),
+            "wallet_balance": round(wallet_bal, 2),
+            "total_deposited": round(total_dep, 2),
+            "total_withdraw_fees_paid": round(paid_w_fees, 2),
+            "total_with_wallet_equity": round(total_with_wallet_eq, 2),
+            "in_platform_with_wallet_pnl": round(in_plat_wallet_pnl, 2),
+            "in_platform_with_wallet_return": round(in_plat_wallet_ret, 4),
+            "cash_out_with_wallet_equity": round(cash_out_with_wallet_eq, 2),
+            "cash_out_with_wallet_pnl": round(cash_out_with_wallet_pnl, 2),
+            "cash_out_with_wallet_return": round(cash_out_with_wallet_ret, 4),
             "benchmark_cash_out_equity": round(bench_out_eq, 2),
             "benchmark_cash_out_return": round(bench_out_ret, 4),
             "cash_out_excess_return": round(cash_out_ret - bench_out_ret, 4),
             "benchmark_withdraw_fee": round(bench_w_fee, 2),
-            "cash_out_profitable": cash_out_pnl > 0,
-            "cash_out_beats_benchmark": cash_out_ret > bench_out_ret,
+            "cash_out_profitable": cash_out_with_wallet_pnl > 0,
+            "cash_out_beats_benchmark": cash_out_with_wallet_ret > bench_out_ret,
             "platform_note": PLATFORM_NOTES.get(trading_cm.platform, ""),
         }
     )
@@ -1818,10 +1839,10 @@ def build_autopilot_snapshot(
         universe_size=len(grouped),
         data_source="steamdt_real_kline_365d",
     )
-    summary, fee_breakdown, platform_comparison = _attach_fee_and_cashout(
-        summary, cfg, cm, full_cm, withdraw_rate, eq_curve, closed, open_out
-    )
     wallet = _wallet_summary(account, cfg, withdraw_rate)
+    summary, fee_breakdown, platform_comparison = _attach_fee_and_cashout(
+        summary, cfg, cm, full_cm, withdraw_rate, eq_curve, closed, open_out, wallet=wallet
+    )
     return {
         "mode": "live_autopilot",
         "config": asdict(cfg),

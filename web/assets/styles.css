@@ -1937,6 +1937,79 @@ tbody tr:hover td {
   background: #f59e0b;
 }
 
+.ap-bar-wallet {
+  display: block;
+  height: 100%;
+  background: #10b981;
+}
+
+.ap-wallet-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ap-inline-link {
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.12);
+  color: #34d399;
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.ap-inline-link:hover {
+  background: rgba(16, 185, 129, 0.24);
+}
+
+.ap-pnl-label-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ap-basis-pill {
+  border: 1px solid var(--border);
+  background: var(--surface-3);
+  color: var(--ink-soft);
+  font-size: 10px;
+  line-height: 1.1;
+  padding: 2px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ap-basis-pill:hover {
+  border-color: var(--brand);
+  color: var(--ink);
+}
+
+.ap-after-withdraw {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+}
+
+.ap-after-withdraw b {
+  font-weight: 600;
+}
+
+.capital-bar.is-highlight {
+  animation: walletPulse 1.2s ease;
+}
+
+@keyframes walletPulse {
+  0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.65); }
+  50% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.15); }
+  100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+}
+
 .ap-split-legend {
   display: flex;
   flex-direction: column;
