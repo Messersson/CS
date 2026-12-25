@@ -1956,3 +1956,43 @@ tbody tr:hover td {
   font-family: var(--font-mono);
   font-weight: 600;
 }
+
+/* ---- Buy Ranking Quick Category Pills ---- */
+
+.buy-cat-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.buy-cat-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+
+.buy-cat-tab:hover {
+  border-color: var(--brand);
+  color: var(--ink);
+}
+
+.buy-cat-tab.is-active {
+  background: rgba(59, 130, 246, 0.16);
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.buy-cat-tab b {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}

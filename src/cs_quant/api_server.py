@@ -572,7 +572,7 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         search = unquote(params.get("q", [""])[0]).strip()
         remote = params.get("remote", ["0"])[0].lower() in {"1", "true", "yes", "on"}
         include_syn = params.get("include_synthetic", ["0"])[0].lower() in {"1", "true", "yes", "on"}
-        limit = max(1, min(int(params.get("limit", [600])[0]), 800))
+        limit = max(1, min(int(params.get("limit", [800])[0]), 1000))
         items = available_items(
             DEFAULT_DATA_FILE,
             query=search,

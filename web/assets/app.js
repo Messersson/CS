@@ -262,7 +262,7 @@ function renderItems() {
       .filter(Boolean)
       .some((v) => String(v).toLowerCase().includes(filter));
   });
-  filtered.slice(0, 600).forEach((item) => {
+  filtered.slice(0, 800).forEach((item) => {
     const opt = document.createElement("option");
     opt.value = item.item_id;
     opt.textContent = `${itemName(item.item_id)} · ${money(item.latest_price)}`;
@@ -1295,7 +1295,34 @@ async function runMarketReport() {
   }
 }
 
-const BUY_CAT_LABELS = { gun: "枪皮", glove: "手套", knife: "刀具", case: "武器箱", other: "其他" };
+const BUY_CAT_LABELS = { gun: "枪皮", glove: "手套", knife: "刀皮", case: "武器箱", other: "其他" };
+
+function renderBuyCatTabs(allRows) {
+  const host = byId("buyCatTabs");
+  if (!host) return;
+  const counts = { all: allRows.length, gun: 0, glove: 0, knife: 0, case: 0, other: 0 };
+  allRows.forEach((c) => {
+    const k = c.category || "other";
+    counts[k] = (counts[k] || 0) + 1;
+  });
+  const activeCat = state.buyQuickCat || "all";
+  const defs = [
+    ["all", "全部"],
+    ["gun", "枪皮"],
+    ["glove", "手套"],
+    ["knife", "刀皮"],
+    ["case", "武器箱"],
+  ];
+  host.innerHTML = defs.map(([k, lbl]) => (
+    `<button type="button" class="buy-cat-tab ${activeCat === k ? "is-active" : ""}" data-buy-cat="${k}">${lbl} <b>${counts[k] || 0}</b></button>`
+  )).join("");
+  host.querySelectorAll("[data-buy-cat]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.buyQuickCat = btn.dataset.buyCat || "all";
+      renderBuyTable();
+    });
+  });
+}
 
 function buyRowByMode(c, mode) {
   if (mode === "fee_withdraw") {
@@ -1331,7 +1358,9 @@ function renderBuyTable() {
   const q = (byId("buyFilterInput")?.value || "").trim().toLowerCase();
   const onlyAct = Boolean(byId("buyOnlyActionable")?.checked);
 
-  // 动态刷新顶部 KPI 与说明（0ms 切换成本口径，无需重跑模型）
+  // 动态刷新顶部 KPI、分类快捷标签与说明（0ms 切换成本口径/品类，无需重跑模型）
+  renderBuyCatTabs(raw);
+  const quickCat = state.buyQuickCat || "all";
   const modeMeta = state.buyCostModes?.[costMode] || {};
   const mappedAll = raw.map((c) => ({ c, m: buyRowByMode(c, costMode) }));
   const profCnt = mappedAll.filter((x) => x.m.net > 0).length;
@@ -1352,6 +1381,7 @@ function renderBuyTable() {
   }
 
   let rows = mappedAll.filter(({ c, m }) => {
+    if (quickCat !== "all" && (c.category || "other") !== quickCat) return false;
     if (onlyAct && m.verdict !== "建议买入" && m.verdict !== "可小额关注") return false;
     if (q) {
       const zh = String(state.zhNameMap[c.item_id] || c.display_name || "").toLowerCase();

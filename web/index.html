@@ -341,14 +341,14 @@
             </label>
             <label><span>聚焦池</span>
               <select id="buyFocus" class="ctrl-select">
-                <option value="all" selected>全部真实标的 (300~500品)</option>
+                <option value="all" selected>全部真实标的 (枪皮/手套/刀皮/武器箱)</option>
                 <option value="gun_glove_core">枪皮+手套 (几十/百/千元档)</option>
                 <option value="tier_1000">仅千元档 (¥1,000~¥9,999)</option>
                 <option value="tier_100">仅百元档 (¥100~¥999)</option>
                 <option value="tier_10">仅几十元档 (&lt;¥100)</option>
                 <option value="gun">仅枪皮</option>
                 <option value="glove">仅手套</option>
-                <option value="knife">仅刀具</option>
+                <option value="knife">仅刀皮</option>
                 <option value="case">仅武器箱</option>
               </select>
             </label>
@@ -370,6 +370,7 @@
               <span>仅看建议/关注</span>
             </label>
           </div>
+          <div id="buyCatTabs" class="buy-cat-tabs" style="margin-bottom:10px"></div>
           <div class="grid-auto-stats" style="margin-bottom:12px">
             <div class="stat-box"><span>已排真实标的</span><b id="buyItemCount">--</b></div>
             <div class="stat-box"><span>往返保本成本</span><b id="buyCostRate">--</b></div>
