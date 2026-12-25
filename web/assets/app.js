@@ -1040,7 +1040,9 @@ function renderForecast(payload) {
       : `${payload.data_source} · ${payload.as_of_price_date}`;
     dsPill.className = `pill ${isSynth ? "pill-warn" : "pill-live"}`;
   }
-  byId("costPill").textContent = `往返 ${percent(cm.round_trip_rate)} · T+${cm.trade_lock_days ?? 7}`;
+  byId("costPill").textContent = (Number(cm.side_slippage || 0) === 0 && Number(cm.withdraw_fee_rate || 0) === 0)
+    ? `买0%/卖${percent(cm.fee_rate ?? cm.round_trip_rate, 2)} · T+${cm.trade_lock_days ?? 7}`
+    : `往返 ${percent(cm.round_trip_rate)} · T+${cm.trade_lock_days ?? 7}`;
   byId("optVersionPill").textContent = payload.optimization_version
     ? `闭环校准 v${payload.optimization_version}`
     : "闭环校准待启用";
@@ -2261,7 +2263,12 @@ async function loadAutopilotLive() {
   setAutopilotButtonsDisabled(true);
   byId("apSubtitle").textContent = "正在加载持久化 AI 托管账户并按最新真实行情重估...";
   try {
-    const data = await fetchJson("/api/autopilot/account");
+    const needNames = Object.keys(state.zhNameMap || {}).length < 20;
+    const [data, namesRes] = await Promise.all([
+      fetchJson("/api/autopilot/account"),
+      needNames ? fetchJson("/api/items/names").catch(() => ({ names: {} })) : Promise.resolve(null),
+    ]);
+    if (namesRes?.names) registerZhNames(namesRes.names);
     if (data.autopilot) {
       state.autopilotData = data.autopilot;
       state.autopilotHoverIdx = -1;
@@ -3810,6 +3817,7 @@ async function init() {
     });
     registerZhNames(fromItems);
     registerZhNames(namesPayload.names || {});
+    if (state.autopilotData) renderAutopilot(state.autopilotData, state.autopilotMode);
     renderItems();
     renderModelPicker();
     refreshRealPoolBadge();

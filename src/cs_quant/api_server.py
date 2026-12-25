@@ -98,9 +98,17 @@ def _json_bytes(payload: object) -> bytes:
 
 
 def _cost_model_from(params: dict[str, list[str]]) -> CostModel:
-    """允许前端/调用方通过 platform 预设或显式参数覆盖成本假设。"""
+    """允许前端/调用方通过 platform 预设或显式参数覆盖成本假设。
+
+    默认对齐全站统一口径 ``cost_mode="fee_only"``（买入 0% 费、0% 滑点，卖出仅扣平台交易手续费）；
+    如需研究保守吃单模型，可显式传 ``cost_mode=conservative``。
+    """
     platform = params.get("platform", [""])[0].strip().lower()
-    base = get_cost_preset(platform) if platform else DEFAULT_COST_MODEL
+    cost_mode = params.get("cost_mode", ["fee_only"])[0].strip().lower()
+    if cost_mode == "conservative":
+        base = get_cost_preset(platform) if platform else DEFAULT_COST_MODEL
+    else:
+        base = sell_fee_only_model(platform or None)
 
     def _read(name: str, default: float) -> float:
         try:

@@ -22,8 +22,10 @@ def test_record_dedup_history_and_prune(tmp_path: Path) -> None:
     hfile = tmp_path / "h30m.jsonl"
     pts = [{"step": 1, "date": "2026-12-26", "price": 101.0}, {"step": 2, "date": "2026-12-27", "price": 102.5}]
     t_old = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
-    t1 = datetime.now(timezone.utc) - timedelta(minutes=60)
-    t2 = datetime.now(timezone.utc) - timedelta(minutes=30)
+    now_aligned = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    slot_start = now_aligned.replace(minute=0 if now_aligned.minute < 30 else 30)
+    t1 = slot_start - timedelta(minutes=60)
+    t2 = slot_start - timedelta(minutes=30)
 
     assert record_30m_forecast_snapshot(
         item_id="AK-47 | Redline (Field-Tested)", model_id="direct_ridge",
