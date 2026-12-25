@@ -3054,6 +3054,7 @@ function wireEvents() {
 }
 
 let _lastPoolCount = 0;
+let _lastSyncAt = null;
 let _syncPollTimer = null;
 
 async function refreshRealPoolBadge() {
@@ -3062,6 +3063,7 @@ async function refreshRealPoolBadge() {
     const sync = d?.sync || {};
     const pill = byId("itemPoolPill");
     const cnt = Number(sync.pool_count || 0);
+    const nextMin = Math.max(0, Math.round(Number(sync.next_sync_in_sec || 0) / 60));
     if (pill) {
       if (sync.running) {
         const label = sync.phase === "hourly"
@@ -3071,18 +3073,22 @@ async function refreshRealPoolBadge() {
             : `自动同步 ${sync.done || 0}/${sync.total || 0} · ${cnt}品`;
         pill.textContent = label;
         pill.className = "pill pill-warn";
-        pill.title = `正在后台自动从 SteamDT 拉取真实日线/小时线：${sync.current_item || ""}`;
+        pill.title = `正在后台自动从 SteamDT 拉取真实日线/小时线并自动重估账户：${sync.current_item || ""}`;
       } else {
         pill.textContent = `真实池 ${cnt} 品 ✓`;
         pill.className = "pill pill-live";
-        pill.title = `后台每 30 分钟自动同步最新真实行情（今日已更新 ${sync.synced_today ?? 0}/${cnt} 品）。点「搜全库」也可自动拉取任意 45,907 个饰品`;
+        pill.title = `每 30 分钟自动刷新真实价格并重估账户（下次刷新约 ${nextMin} 分钟后 · 今日已更新 ${sync.synced_today ?? 0}/${cnt} 品）`;
       }
     }
-    // 当后台新同步进了更多真实饰品，自动刷新下拉、模拟实盘报价与方向雷达标记
-    if (_lastPoolCount > 0 && cnt > _lastPoolCount) {
+    const syncStamp = sync.last_sync_at || null;
+    const syncRefreshed = Boolean(_lastSyncAt && syncStamp && syncStamp !== _lastSyncAt);
+    const poolGrew = _lastPoolCount > 0 && cnt > _lastPoolCount;
+    // 每 30 分钟行情刷新完成或新标的入池后，自动重拉当前页面持仓/报价/排行
+    if (poolGrew || syncRefreshed) {
       if (state.view === "paper" || state.paperLoaded) loadPaperStatus();
       if (state.view === "autopilot" && state.autopilotMode === "live") loadAutopilotLive();
       state.radarLoaded = false;
+      state.buyLoaded = false;
       fetchJson("/api/items").then((p) => {
         if (p?.items?.length) {
           state.items = p.items;
@@ -3095,6 +3101,7 @@ async function refreshRealPoolBadge() {
       fetchJson("/api/items/names").then((p) => registerZhNames(p?.names || {})).catch(() => {});
     }
     _lastPoolCount = cnt;
+    if (syncStamp) _lastSyncAt = syncStamp;
     clearTimeout(_syncPollTimer);
     _syncPollTimer = setTimeout(refreshRealPoolBadge, sync.running ? 5000 : 30000);
   } catch (_) {}

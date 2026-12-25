@@ -684,6 +684,51 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
                 invalidate_panel_cache()
                 export_real_dataset_csv()
 
+        # 3b) 每 30 分钟：强制刷新在仓饰品的最新盘中真实价格，并自动重估 AI 托管与模拟实盘账户（满 T+7 自动执行止盈止损）
+        last_mtm_at: str | None = None
+        if not _STOP_EVENT.is_set():
+            try:
+                from .ai_autopilot import load_autopilot_account, mark_autopilot_live
+                from .paper_trading import load_account as load_paper_account, mark_to_market as mark_paper_mtm
+
+                held_items: set[str] = set()
+                try:
+                    ap_acc = load_autopilot_account()
+                    held_items.update(str(lot.get("item_id")) for lot in ap_acc.get("open_lots", []) if lot.get("item_id"))
+                except Exception:
+                    pass
+                try:
+                    p_acc = load_paper_account()
+                    held_items.update(str(lot.get("item_id")) for lot in p_acc.get("positions", []) if lot.get("item_id"))
+                except Exception:
+                    pass
+
+                refreshed_held = 0
+                for h_item in sorted(held_items):
+                    if _STOP_EVENT.is_set():
+                        return
+                    try:
+                        load_item_kline(h_item, kline_type=2, refresh=True)
+                        refreshed_held += 1
+                    except Exception:
+                        pass
+                    time.sleep(0.25)
+                if refreshed_held > 0:
+                    invalidate_panel_cache()
+
+                # 自动盯市更新 AI 托管账户净值与止盈止损
+                mark_autopilot_live(execute_exits=True)
+
+                # 自动盯市更新模拟实盘账户净值
+                g_mtm, _ = load_real_kline_dataset()
+                if g_mtm:
+                    quotes_mtm = {iid: float(recs[-1].price) for iid, recs in g_mtm.items() if recs and recs[-1].price > 0}
+                    if quotes_mtm:
+                        mark_paper_mtm(quotes_mtm)
+                last_mtm_at = _now_iso()
+            except Exception:
+                pass
+
         # 4) 每 2 周（14 天）自动执行一次递归自优化：平日仅同步 14 天滚动保留库，满 14 天才更新参数权重以防噪声过拟合
         opt_meta: dict[str, Any] = {}
         if not _STOP_EVENT.is_set():
@@ -726,6 +771,7 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
                     "synced_today": synced_today,
                     "hourly_backfilled": hourly_done,
                     "last_sync_at": _now_iso(),
+                    "last_mtm_at": last_mtm_at,
                     "next_run_epoch": time.time() + SYNC_INTERVAL_SECONDS,
                     **opt_meta,
                 }
