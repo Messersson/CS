@@ -790,22 +790,23 @@ def build_real_buy_ranking(
                     "last_date": recs[-1].date.isoformat(),
                     "p_up": round(p_up, 4),
                     "gross_return": round(gross_ret, 4),
-                    "net_return": round(net_fw, 4),
+                    "net_return": round(net_fo, 4),
                     "net_return_fee_withdraw": round(net_fw, 4),
                     "net_return_fee_only": round(net_fo, 4),
                     "net_return_conservative": round(net_cons, 4),
-                    "cost_rate": round(cost_rate_fw, 4),
-                    "buy_score": buy_score_fw,
+                    "cost_rate": round(cost_rate_fo, 4),
+                    "buy_score": buy_score_fo,
                     "buy_score_fee_withdraw": buy_score_fw,
                     "buy_score_fee_only": buy_score_fo,
                     "buy_score_conservative": buy_score_cons,
-                    "verdict": verdict_fw,
+                    "verdict": verdict_fo,
                     "verdict_fee_withdraw": verdict_fw,
                     "verdict_fee_only": verdict_fo,
                     "verdict_conservative": verdict_cons,
                     "accumulation_score": round(wyckoff_score, 1),
                     "horizon_vol": round(h_vol, 4),
-                    "prob_clear_cost": round(prob_clear, 4),
+                    "prob_clear_cost": round(prob_clear_cost(h_vol, cost_rate_fo), 4),
+                    "prob_clear_cost_fee_withdraw": round(prob_clear, 4),
                     "prob_clear_cost_fee_only": round(prob_clear_cost(h_vol, cost_rate_fo), 4),
                     "prob_clear_cost_conservative": round(prob_clear_cost(h_vol, cost_rate_cons), 4),
                     "suggested_position": round(pos, 4),
@@ -832,20 +833,20 @@ def build_real_buy_ranking(
             "focus": focus,
             "pool_total": len(grouped),
             "item_count": len(rows),
-            "generated_from": f"SteamDT 真实行情 ({as_of.isoformat()}) · 平台 {eff_cm.platform.upper()} · 挂单手续费+提现保本 {cost_rate_fw * 100:.2f}% · T+{eff_cm.trade_lock_days}",
-            "cost_rate": round(cost_rate_fw, 4),
+            "generated_from": f"SteamDT 真实行情 ({as_of.isoformat()}) · 平台 {eff_cm.platform.upper()} · 仅卖出手续费保本 {cost_rate_fo * 100:.2f}% · T+{eff_cm.trade_lock_days}",
+            "cost_rate": round(cost_rate_fo, 4),
             "cost_modes": {
-                "fee_withdraw": {
-                    "label": "仅手续费+提现（挂单实测）",
-                    "fee_rate": round(eff_cm.fee_rate, 4),
-                    "withdraw_fee_rate": round(eff_cm.withdraw_fee_rate, 4),
-                    "cost_rate": round(cost_rate_fw, 4),
-                },
                 "fee_only": {
                     "label": "仅卖出手续费（场内滚存）",
                     "fee_rate": round(eff_cm.fee_rate, 4),
                     "withdraw_fee_rate": 0.0,
                     "cost_rate": round(cost_rate_fo, 4),
+                },
+                "fee_withdraw": {
+                    "label": "卖出手续费+提现（一次性出金）",
+                    "fee_rate": round(eff_cm.fee_rate, 4),
+                    "withdraw_fee_rate": round(eff_cm.withdraw_fee_rate, 4),
+                    "cost_rate": round(cost_rate_fw, 4),
                 },
                 "conservative": {
                     "label": "含价差+滑点（保守吃单）",
@@ -861,7 +862,7 @@ def build_real_buy_ranking(
             "watch_count": watch,
             "best_net_return": round(best_net, 4),
             "summary": (
-                f"全量扫描真实 {len(rows)} 品（截止 {as_of.isoformat()}）· 仅手续费+提现保本 {cost_rate_fw * 100:.2f}% · "
+                f"全量扫描真实 {len(rows)} 品（截止 {as_of.isoformat()}）· 仅卖出手续费保本 {cost_rate_fo * 100:.2f}% · "
                 f"建议买入 {qualified} 品 · 可小额关注 {watch} 品 · 净收益为正 {profitable} 品"
             ),
             "risk_summary": {

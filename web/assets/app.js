@@ -1176,12 +1176,12 @@ async function runMarketReport() {
 const BUY_CAT_LABELS = { gun: "枪皮", glove: "手套", knife: "刀具", case: "武器箱", other: "其他" };
 
 function buyRowByMode(c, mode) {
-  if (mode === "fee_only") {
+  if (mode === "fee_withdraw") {
     return {
-      score: Number(c.buy_score_fee_only ?? c.buy_score ?? 0),
-      net: Number(c.net_return_fee_only ?? c.net_return ?? 0),
-      verdict: c.verdict_fee_only || c.verdict || "--",
-      prob: Number(c.prob_clear_cost_fee_only ?? c.prob_clear_cost ?? 0),
+      score: Number(c.buy_score_fee_withdraw ?? c.buy_score ?? 0),
+      net: Number(c.net_return_fee_withdraw ?? c.net_return ?? 0),
+      verdict: c.verdict_fee_withdraw || c.verdict || "--",
+      prob: Number(c.prob_clear_cost_fee_withdraw ?? c.prob_clear_cost ?? 0),
     };
   }
   if (mode === "conservative") {
@@ -1193,10 +1193,10 @@ function buyRowByMode(c, mode) {
     };
   }
   return {
-    score: Number(c.buy_score_fee_withdraw ?? c.buy_score ?? 0),
-    net: Number(c.net_return_fee_withdraw ?? c.net_return ?? 0),
-    verdict: c.verdict_fee_withdraw || c.verdict || "--",
-    prob: Number(c.prob_clear_cost ?? 0),
+    score: Number(c.buy_score_fee_only ?? c.buy_score ?? 0),
+    net: Number(c.net_return_fee_only ?? c.net_return ?? 0),
+    verdict: c.verdict_fee_only || c.verdict || "--",
+    prob: Number(c.prob_clear_cost_fee_only ?? c.prob_clear_cost ?? 0),
   };
 }
 
@@ -1205,7 +1205,7 @@ function renderBuyTable() {
   if (!body) return;
   const raw = state.buyCandidates || [];
   const sortBy = byId("buySort")?.value || "buy_score";
-  const costMode = byId("buyCostMode")?.value || "fee_withdraw";
+  const costMode = byId("buyCostMode")?.value || "fee_only";
   const q = (byId("buyFilterInput")?.value || "").trim().toLowerCase();
   const onlyAct = Boolean(byId("buyOnlyActionable")?.checked);
 
@@ -1256,7 +1256,7 @@ function renderBuyTable() {
     const barCol = score >= 66 ? "var(--up)" : score >= 56 ? "var(--warn)" : "var(--brand)";
     const vCls = m.verdict === "建议买入" ? "pill-up" : m.verdict === "可小额关注" ? "pill-warn" : m.verdict === "回避" ? "pill-live" : "";
     const pUp = Number(c.p_up || 0.5);
-    const tip = `挂单+提现: ${signedPercent(c.net_return_fee_withdraw ?? m.net)} | 场内滚存: ${signedPercent(c.net_return_fee_only ?? m.net)} | 保守吃单: ${signedPercent(c.net_return_conservative ?? m.net)}`;
+    const tip = `场内滚存(仅卖出费): ${signedPercent(c.net_return_fee_only ?? m.net)} | 一次性出金(+提现): ${signedPercent(c.net_return_fee_withdraw ?? m.net)} | 保守吃单(+价差滑点): ${signedPercent(c.net_return_conservative ?? m.net)}`;
     return `<tr>
       <td class="is-num">${idx + 1}</td>
       <td><span class="clickable-item" data-buy-item="${escapeHtml(c.item_id)}" title="${escapeHtml(c.item_id)}">${escapeHtml(itemName(c.item_id))}</span></td>

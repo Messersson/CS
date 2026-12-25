@@ -290,15 +290,15 @@
           <div class="card-head">
             <div>
               <h3>全量真实饰品买入推荐值排行（扣成本 · 含 T+7）</h3>
-              <span class="card-sub" id="buySummary">默认仅扣平台卖出手续费 + 提现抽点（挂单买卖无吃单滑点），可随时切换「保守吃单」对比</span>
+              <span class="card-sub" id="buySummary">默认仅扣平台卖出手续费（场内滚存，不把一次性提现费平摊到每笔交易）；可一键切换对比含提现/保守吃单</span>
             </div>
             <button id="buyRefreshBtn" class="btn btn-primary" type="button">刷新全量排行</button>
           </div>
           <div class="toolbar-row" style="margin-bottom:12px">
             <label><span>成本口径</span>
               <select id="buyCostMode" class="ctrl-select">
-                <option value="fee_withdraw" selected>仅手续费+提现（挂单实测）</option>
-                <option value="fee_only">仅卖出手续费（场内滚存）</option>
+                <option value="fee_only" selected>仅卖出手续费（场内滚存）</option>
+                <option value="fee_withdraw">卖出手续费+提现（一次性出金）</option>
                 <option value="conservative">含价差+滑点（保守吃单）</option>
               </select>
             </label>
