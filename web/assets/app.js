@@ -2254,7 +2254,7 @@ function renderAutopilot(ap, mode = "sim") {
   const s = ap.summary || {};
   const fb = ap.fee_breakdown || {};
   const isLive = mode === "live";
-  const basis = byId("apPnlBasis")?.value || "cash_out";
+  const basis = byId("apPnlBasis")?.value || "in_platform";
   const useCashOut = basis === "cash_out";
   const engineNames = {
     direction_stack: "方向堆叠模型 (17维)",
@@ -2281,7 +2281,7 @@ function renderAutopilot(ap, mode = "sim") {
     banner.style.display = "block";
     banner.classList.remove("is-profit", "is-good");
     const pnlSign = shownPnl >= 0 ? "+" : "";
-    const basisTag = useCashOut ? "提现到手（已扣平台交易费+滑点+提现费）" : "场内账面（扣交易费+滑点，未扣提现费）";
+    const basisTag = useCashOut ? "提现到手（含假设此刻全卖与提现的预估费）" : "场内账面（买入 0% 费 · 仅计已发生卖出费）";
     const headline = s.kill_switch_triggered
       ? `⚠ 已触发回撤熔断 · ${basisTag} ${money(shownEquity)}（净盈亏 ${pnlSign}${money(shownPnl)} / ${signedPercent(shownRet)}）`
       : shownProfitable
@@ -2289,10 +2289,11 @@ function renderAutopilot(ap, mode = "sim") {
         : `AI 账户${basisTag}净亏损 ${money(shownPnl)}（${signedPercent(shownRet)}）`;
     if (shownProfitable && !s.kill_switch_triggered) banner.classList.add("is-profit");
     else if (!s.kill_switch_triggered && shownBeats) banner.classList.add("is-good");
+    const estExitFee = (s.liquidation_trade_fee || 0) + (s.liquidation_slippage || 0);
     const notes = [
-      `场内账面资产 ${money(s.final_equity)}（${signedPercent(s.total_return)}） → 全部变现并提现到账 ${money(s.cash_out_equity ?? s.final_equity)}（${signedPercent(s.cash_out_return ?? s.total_return)}）。`,
+      `场内账面资产 ${money(s.final_equity)}（现金 ${money(s.cash)} + 仓库饰品 ${money(s.market_value ?? Math.max(0, Number(s.final_equity || 0) - Number(s.cash || 0)))}）；若此刻全部卖出并提现预估到手 ${money(s.cash_out_equity ?? s.final_equity)}（${signedPercent(s.cash_out_return ?? s.total_return)}）。`,
       `同口径等权买入持有基准：${signedPercent(shownBenchRet)}，AI 超额收益：${signedPercent(shownExcess)}（${shownBeats ? "跑赢基准" : "跑输基准"}）。`,
-      `费用拆解：成交交易费 ${money(s.realized_trade_fees)} + 滑点(含在仓买入) ${money((s.realized_slippage_fees || 0) + (s.open_entry_slippage || 0))} + 在仓变现费 ${money((s.liquidation_trade_fee || 0) + (s.liquidation_slippage || 0))} + 提现费 ${money(s.withdraw_fee)} = 合计 ${money(s.all_in_fees ?? s.total_fees_paid)}（占本金 ${percent(s.all_in_fee_drag_pct ?? s.fee_drag_pct)}）。`,
+      `已实付费用：卖出交易费 ${money(s.realized_trade_fees)}（买入 0% · 未卖出部分暂不计卖出费）；仅估算离场参考：在仓卖出费 ${money(estExitFee)} + 一次性提现费 ${money(s.withdraw_fee)}。`,
     ];
     if (fb.steam_cashout_warning) {
       notes.push("⚠ Steam 社区市场余额不可直接提现至银行卡/支付宝，实际套现需通过挂刀折价，损失通常高于 0%。");
@@ -2342,7 +2343,13 @@ function renderAutopilot(ap, mode = "sim") {
 
   byId("apWinRate").textContent = `${s.win_rate === null || s.win_rate === undefined ? "--" : percent(s.win_rate, 1)} (${s.closed_trades ?? 0} 笔)`;
   byId("apProfitFactor").textContent = `${fixed(s.profit_factor, 2)} · ${fixed(s.avg_hold_days, 1)}天`;
-  byId("apFeesPaid").textContent = `${money(shownFees)} (${percent(shownFeeDrag)})`;
+  const feesEl = byId("apFeesPaid");
+  if (feesEl) {
+    feesEl.textContent = useCashOut
+      ? `含预估 ${money(shownFees)} (${percent(shownFeeDrag)})`
+      : `${money(s.total_fees_paid ?? 0)} (${percent(s.fee_drag_pct ?? 0)})`;
+    feesEl.title = `已实付：${money(s.total_fees_paid ?? 0)}（买入0%，仅已卖出成交计费） | 假设此刻全卖预估：卖出费 ${money((s.liquidation_trade_fee || 0) + (s.liquidation_slippage || 0))} + 提现费 ${money(s.withdraw_fee)}`;
+  }
   byId("apLockBlocks").textContent = `${s.t7_lock_blocks ?? 0} 次`;
 
   // Fee Breakdown & Platform Comparison Table
