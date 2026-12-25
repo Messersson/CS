@@ -18,7 +18,7 @@ COPY requirements.txt pyproject.toml ./
 RUN pip install --upgrade pip \
     && pip install -r requirements.txt
 
-COPY run_server.py ./
+COPY run_server.py VERSION CHANGELOG.md ./
 COPY src ./src
 COPY web ./web
 COPY scripts ./scripts

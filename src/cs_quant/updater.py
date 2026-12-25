@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -146,9 +147,12 @@ def _fetch_remote_refs_api() -> tuple[bool, str, list[str]]:
 
 def _friendly_net_error(raw: str) -> str:
     s = str(raw or "")
-    if "timed out" in s.lower() or "timeout" in s.lower():
+    low = s.lower()
+    if "no such file or directory" in low or "not found" in low:
+        return "当前环境未安装 git（如 Docker 容器），请在宿主机执行 git pull && docker compose up -d --build"
+    if "timed out" in low or "timeout" in low:
         return "GitHub 连接超时（网络抖动，请稍后重试或检查代理）"
-    if "reset" in s.lower() or "could not connect" in s.lower() or "unable to access" in s.lower():
+    if "reset" in low or "could not connect" in low or "unable to access" in low:
         return "GitHub 直连被重置或暂时不可达（请稍后重试或检查代理）"
     return "网络不可达，请稍后重试"
 
@@ -177,10 +181,11 @@ def check_for_updates() -> dict[str, Any]:
     cur_sem = _parse_semver(cur_ver) or (0, 0, 0)
     local_full = local["local_commit_full"]
 
-    # 并行请求 Release 与 git ls-remote，避免串行等待叠加到 20s+
+    # 并行请求 Release 与远端引用（无 git 或无 .git 时直接走 GitHub REST API）
+    use_git_ls = bool(local["has_git"] and shutil.which("git"))
     with ThreadPoolExecutor(max_workers=2) as pool:
         fut_rel = pool.submit(_fetch_latest_release)
-        fut_ls = pool.submit(_ls_remote_refs)
+        fut_ls = pool.submit(_ls_remote_refs) if use_git_ls else pool.submit(lambda: (False, "", [], "no_git"))
         release = fut_rel.result()
         ls_ok, remote_main_full, remote_tags, ls_err = fut_ls.result()
 
@@ -234,7 +239,10 @@ def check_for_updates() -> dict[str, Any]:
     has_update = bool(has_release_update or has_commit_update)
     if has_release_update:
         utype = "release"
-        msg = f"发现新版本 {latest_tag}（当前 v{cur_ver}），可点击「立即更新」"
+        if not use_git_ls:
+            msg = f"发现新版本 {latest_tag}（当前 v{cur_ver}）— 当前环境为 Docker/无 git 部署，请在宿主机执行：git pull && docker compose up -d --build"
+        else:
+            msg = f"发现新版本 {latest_tag}（当前 v{cur_ver}），可点击「立即更新」"
     elif has_commit_update:
         utype = "commit"
         msg = f"发现远端新提交 {remote_short}（当前 {local['local_commit']}），可点击「立即更新」"
@@ -283,11 +291,11 @@ def _schedule_process_restart(delay_sec: float = 1.2) -> None:
 
 def apply_update(*, restart: bool = True) -> dict[str, Any]:
     local = get_local_version_info()
-    if not local["has_git"]:
+    if not local["has_git"] or not shutil.which("git"):
         return {
             "ok": False,
             "updated": False,
-            "message": "当前运行环境不含 .git 目录（如 Docker 容器），请在宿主机执行：bash deploy/update.sh",
+            "message": "当前运行环境不含 .git 或未安装 git（如 Docker 容器），请在宿主机执行：git pull && docker compose up -d --build",
             **local,
         }
     if local["dirty"]:

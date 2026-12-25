@@ -9,6 +9,15 @@
 
 ---
 
+## [1.10.2] - 2026-12-25
+
+### 修复（Fixed）
+- **Docker / 无 `git` 服务器环境线上更新修复**：
+  - `Dockerfile` 补充 `COPY VERSION CHANGELOG.md ./`，确保容器内正确读取项目版本号；
+  - `updater.py` 在无 `.git` 目录或未安装 `git` 时跳过 `git ls-remote`，直接通过 GitHub REST API 检查新版本并给出准确的宿主机更新命令（`git pull && docker compose up -d --build`），彻底消除 `[Errno 2] No such file or directory: 'git'`。
+
+---
+
 ## [1.10.1] - 2026-12-25
 
 ### 修复与一致性对齐（Fixed / Aligned）
