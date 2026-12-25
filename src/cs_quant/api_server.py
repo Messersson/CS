@@ -16,6 +16,8 @@ from .security import api_token, check_write_access
 from .updater import apply_update, check_for_updates, get_local_version_info
 from .ai_autopilot import (
     build_autopilot_snapshot,
+    item_category,
+    item_matches_focus,
     load_autopilot_account,
     mark_autopilot_live,
     reset_autopilot_account,
@@ -124,6 +126,7 @@ def _autopilot_cfg_from_body(body: dict[str, object]) -> dict[str, object]:
         "fee_rate",
         "withdraw_fee_rate",
         "engine",
+        "focus",
         "horizon",
         "lookback_days",
         "rebalance_every",
@@ -396,14 +399,19 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         params = parse_qs(query)
         horizon = max(1, min(30, int(params.get("horizon", [3])[0])))
         threshold = max(0.0, min(0.35, float(params.get("threshold", [0.08])[0])))
+        focus = params.get("focus", ["gun_glove_core"])[0].strip().lower() or "gun_glove_core"
         grouped_real, _ = load_real_kline_dataset()
         rows: list[dict[str, object]] = []
         for item_id, recs in sorted(grouped_real.items()):
+            px = float(recs[-1].price)
+            if not item_matches_focus(item_id, px, focus):
+                continue
             sig = predict_direction_signal(recs, horizon=horizon, confidence_threshold=threshold)
             rows.append(
                 {
                     "item_id": item_id,
-                    "last_price": round(recs[-1].price, 2),
+                    "category": item_category(item_id),
+                    "last_price": round(px, 2),
                     "last_date": recs[-1].date.isoformat(),
                     **sig,
                 }
@@ -414,6 +422,8 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             {
                 "horizon": horizon,
                 "threshold": threshold,
+                "focus": focus,
+                "pool_total": len(grouped_real),
                 "total_items": len(rows),
                 "actionable_count": len(high_conf),
                 "abstain_count": len(rows) - len(high_conf),

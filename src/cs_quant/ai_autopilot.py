@@ -82,6 +82,52 @@ def _parse_date(value: str | date | None) -> date:
     return date.today()
 
 
+def item_category(item_id: str) -> str:
+    """将饰品归入清晰交易品类：gun / glove / knife / case / other。"""
+    s = str(item_id)
+    if "Gloves" in s or "Hand Wraps" in s:
+        return "glove"
+    if "★" in s:
+        return "knife"
+    if "Case" in s:
+        return "case"
+    if any(
+        k in s
+        for k in (
+            "AK-47", "AWP", "M4A", "USP-S", "Glock-18", "Desert Eagle",
+            "FAMAS", "Galil", "AUG", "SG 553", "SSG 08", "MAC-10",
+            "MP9", "MP7", "UMP-45", "P90", "P250", "Five-SeveN", "Tec-9", "CZ75-Auto",
+        )
+    ):
+        return "gun"
+    return "other"
+
+
+def item_matches_focus(item_id: str, price: float, focus: str) -> bool:
+    """按用户偏好的品类与价位档位过滤候选池。"""
+    f = (focus or "all").strip().lower()
+    if f in {"", "all"}:
+        return True
+    cat = item_category(item_id)
+    if f == "gun_glove_core":
+        return cat in {"gun", "glove"} and price < 10_000.0
+    if f == "gun":
+        return cat == "gun"
+    if f == "glove":
+        return cat == "glove"
+    if f == "knife":
+        return cat == "knife"
+    if f == "case":
+        return cat == "case"
+    if f == "tier_1000":
+        return cat in {"gun", "glove"} and 1_000.0 <= price < 10_000.0
+    if f == "tier_100":
+        return cat in {"gun", "glove"} and 100.0 <= price < 1_000.0
+    if f == "tier_10":
+        return cat in {"gun", "glove"} and price < 100.0
+    return True
+
+
 @dataclass
 class AutopilotConfig:
     initial_capital: float = 100_000.0
@@ -89,6 +135,7 @@ class AutopilotConfig:
     fee_rate: float | None = None
     withdraw_fee_rate: float | None = None
     engine: str = "blend"  # direction_stack | wyckoff_panel | blend
+    focus: str = "gun_glove_core"  # all | gun_glove_core | tier_1000 | tier_100 | tier_10 | gun | glove | knife | case
     horizon: int = 7
     lookback_days: int = 90
     rebalance_every: int = 7
@@ -111,6 +158,9 @@ class AutopilotConfig:
         sizing = str(self.sizing_mode or "inverse_vol").strip().lower()
         if sizing not in {"inverse_vol", "equal"}:
             sizing = "inverse_vol"
+        focus = str(self.focus or "gun_glove_core").strip().lower()
+        if focus not in {"all", "gun_glove_core", "tier_1000", "tier_100", "tier_10", "gun", "glove", "knife", "case"}:
+            focus = "all"
         horizon = max(3, min(30, int(self.horizon)))
         base_cm = get_cost_preset(self.platform)
         eff_fee = (
@@ -130,6 +180,7 @@ class AutopilotConfig:
             fee_rate=round(eff_fee, 5),
             withdraw_fee_rate=round(eff_withdraw, 5),
             engine=engine,
+            focus=focus,
             horizon=horizon,
             lookback_days=max(14, min(260, int(self.lookback_days))),
             rebalance_every=max(1, min(14, int(self.rebalance_every))),
@@ -1246,7 +1297,9 @@ def _run_simulation_core(
             candidates = [
                 (iid, sc)
                 for iid, sc in scores.items()
-                if iid not in held_items and float(sc["edge"]) >= cfg.buy_threshold
+                if iid not in held_items
+                and float(sc["edge"]) >= cfg.buy_threshold
+                and item_matches_focus(iid, float(close_map.get(iid, 0.0)), cfg.focus)
             ]
             candidates.sort(key=lambda kv: float(kv[1]["edge"]) / max(float(kv[1]["vol"]), 0.01), reverse=True)
             for iid, sc in candidates[:4]:
@@ -1901,7 +1954,10 @@ def step_autopilot_live(
         candidates = [
             (iid, sc)
             for iid, sc in scores.items()
-            if iid not in held_items and float(sc["edge"]) >= cfg.buy_threshold and close_map.get(iid, 0.0) > 0
+            if iid not in held_items
+            and float(sc["edge"]) >= cfg.buy_threshold
+            and close_map.get(iid, 0.0) > 0
+            and item_matches_focus(iid, float(close_map.get(iid, 0.0)), cfg.focus)
         ]
         candidates.sort(key=lambda kv: float(kv[1]["edge"]) / max(float(kv[1]["vol"]), 0.01), reverse=True)
         for iid, sc in candidates[:4]:

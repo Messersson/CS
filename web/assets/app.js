@@ -1091,9 +1091,10 @@ async function runDirectionRadar() {
   const horizon = byId("radarHorizon")?.value || "3";
   const threshold = byId("radarThreshold")?.value || "0.08";
   btn.disabled = true;
-  byId("radarMeta").textContent = "正在运行 30 个真实标的的概率堆叠扫描...";
+  const focus = byId("radarFocus")?.value || "gun_glove_core";
+  byId("radarMeta").textContent = "正在扫描聚焦真实标的池的概率堆叠信号...";
   try {
-    const d = await fetchJson(`/api/direction/scan?horizon=${horizon}&threshold=${threshold}`);
+    const d = await fetchJson(`/api/direction/scan?horizon=${horizon}&threshold=${threshold}&focus=${encodeURIComponent(focus)}`);
     const items = d.items || [];
     const upN = items.filter((r) => r.direction === "UP").length;
     const dnN = items.filter((r) => r.direction === "DOWN").length;
@@ -1632,6 +1633,7 @@ function readAutopilotConfig(initialCapital) {
   return {
     initial_capital: initialCapital,
     engine: byId("apEngine")?.value || "blend",
+    focus: byId("apFocus")?.value || "gun_glove_core",
     platform: byId("apPlatform")?.value || "buff",
     fee_rate: Number(byId("apFeeRate")?.value ?? 2.5) / 100,
     withdraw_fee_rate: Number(byId("apWithdrawRate")?.value ?? 1.0) / 100,
@@ -2413,6 +2415,7 @@ function wireEvents() {
 
   // View actions
   byId("radarScanBtn")?.addEventListener("click", runDirectionRadar);
+  byId("radarFocus")?.addEventListener("change", runDirectionRadar);
   byId("marketReportBtn")?.addEventListener("click", runMarketReport);
   byId("buyRefreshBtn")?.addEventListener("click", runBuyRanking);
   byId("btRunButton")?.addEventListener("click", runStrategyBacktest);

@@ -172,9 +172,22 @@
           <div class="card-head">
             <div>
               <h3>全市场高置信方向雷达（ll + wyckoff + cal）</h3>
-              <span class="card-sub">经 30 个真实饰品 × 365 天消融验证：3 日窗 AUC=0.618，高置信门控多空均衡命中率最高 77.2%</span>
+              <span class="card-sub">聚焦几十/百/千元档枪皮与手套（全池已扩至 300+ 真实 CS2 饰品，3 日窗消融 AUC=0.618）</span>
             </div>
-            <button id="radarScanBtn" class="btn btn-primary" type="button">扫描 30 个真实标的</button>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <select id="radarFocus" class="ctrl-select" title="筛选扫描品类与价位档位">
+                <option value="gun_glove_core" selected>枪皮+手套 (几十/百/千元档)</option>
+                <option value="tier_1000">仅千元档 (¥1,000~¥9,999)</option>
+                <option value="tier_100">仅百元档 (¥100~¥999)</option>
+                <option value="tier_10">仅几十元档 (&lt;¥100)</option>
+                <option value="gun">仅枪皮</option>
+                <option value="glove">仅手套</option>
+                <option value="knife">仅刀具</option>
+                <option value="case">仅武器箱</option>
+                <option value="all">全部标的 (含万元档)</option>
+              </select>
+              <button id="radarScanBtn" class="btn btn-primary" type="button">扫描聚焦标的池</button>
+            </div>
           </div>
           <div class="toolbar-row" style="margin-bottom:12px">
             <label>
@@ -525,6 +538,19 @@
                 <option value="blend" selected>双引擎共振融合 (推荐)</option>
                 <option value="direction_stack">方向堆叠模型 (17维)</option>
                 <option value="wyckoff_panel">威科夫面板模型</option>
+              </select>
+            </label>
+            <label title="默认聚焦几十元/百元/千元档枪皮与手套"><span>聚焦标的池</span>
+              <select id="apFocus" class="ctrl-select">
+                <option value="gun_glove_core" selected>枪皮+手套 (几十/百/千元档)</option>
+                <option value="tier_1000">仅千元档 (¥1,000~¥9,999)</option>
+                <option value="tier_100">仅百元档 (¥100~¥999)</option>
+                <option value="tier_10">仅几十元档 (&lt;¥100)</option>
+                <option value="gun">仅枪皮</option>
+                <option value="glove">仅手套</option>
+                <option value="knife">仅刀具</option>
+                <option value="case">仅武器箱</option>
+                <option value="all">全部标的 (含万元档)</option>
               </select>
             </label>
             <label><span>交易平台</span>
