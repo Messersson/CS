@@ -32,7 +32,7 @@ from .auto_optimizer import (
     load_optimizer_history,
     run_optimization_cycle,
 )
-from .buy_ranking import build_buy_ranking, build_horizon_comparison
+from .buy_ranking import build_buy_ranking, build_horizon_comparison, build_real_buy_ranking
 from .direction_model import predict_direction_signal
 from .forecast_tracker import (
     DEFAULT_RETENTION_DAYS,
@@ -656,12 +656,25 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_buy_ranking(self, query: str) -> None:
         params = parse_qs(query)
-        limit = int(params.get("limit", [30])[0])
-        horizon = int(params.get("horizon", [14])[0])
-        ranking = build_buy_ranking(
-            DEFAULT_DATA_FILE, limit=limit, horizon=horizon, cost_model=_cost_model_from(params)
+        source = params.get("source", ["real"])[0].strip().lower()
+        horizon = max(1, min(60, int(params.get("horizon", [7])[0])))
+        cost = _cost_model_from(params)
+        if source == "csv":
+            limit = int(params.get("limit", [30])[0])
+            ranking = build_buy_ranking(DEFAULT_DATA_FILE, limit=limit, horizon=horizon, cost_model=cost)
+            self._send_json({"ranking": ranking.to_json()})
+            return
+        focus = params.get("focus", ["all"])[0].strip().lower() or "all"
+        limit = max(1, min(1000, int(params.get("limit", [600])[0])))
+        include_withdraw = params.get("include_withdraw", ["1"])[0] in {"1", "true", "yes", "on"}
+        ranking_dict = build_real_buy_ranking(
+            horizon=horizon,
+            cost_model=cost,
+            focus=focus,
+            limit=limit,
+            include_withdraw=include_withdraw,
         )
-        self._send_json({"ranking": ranking.to_json()})
+        self._send_json({"ranking": ranking_dict})
 
     def _handle_horizon_comparison(self, query: str) -> None:
         params = parse_qs(query)

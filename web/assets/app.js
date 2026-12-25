@@ -98,7 +98,7 @@ function toggleItemLang() {
     if (cur && state.view === "tracker") drawTrackerChart(cur);
   }
   if (state.radarLoaded && state.view === "radar") runDirectionRadar();
-  if (state.buyLoaded && state.view === "buy") runBuyRanking();
+  if (state.buyLoaded && state.view === "buy") renderBuyTable();
   if (state.view === "flow") byId("marketReportBtn")?.click();
 }
 
@@ -1173,39 +1173,95 @@ async function runMarketReport() {
   }
 }
 
+const BUY_CAT_LABELS = { gun: "枪皮", glove: "手套", knife: "刀具", case: "武器箱", other: "其他" };
+
+function renderBuyTable() {
+  const body = byId("buyList");
+  if (!body) return;
+  const raw = state.buyCandidates || [];
+  const sortBy = byId("buySort")?.value || "buy_score";
+  const q = (byId("buyFilterInput")?.value || "").trim().toLowerCase();
+  const onlyAct = Boolean(byId("buyOnlyActionable")?.checked);
+
+  let rows = raw.filter((c) => {
+    if (onlyAct && c.verdict !== "建议买入" && c.verdict !== "可小额关注") return false;
+    if (q) {
+      const zh = String(state.zhNameMap[c.item_id] || c.display_name || "").toLowerCase();
+      const en = String(c.item_id || "").toLowerCase();
+      if (!zh.includes(q) && !en.includes(q)) return false;
+    }
+    return true;
+  });
+
+  rows = [...rows];
+  if (sortBy === "net_return") rows.sort((a, b) => Number(b.net_return) - Number(a.net_return));
+  else if (sortBy === "p_up") rows.sort((a, b) => Number(b.p_up) - Number(a.p_up));
+  else if (sortBy === "accumulation_score") rows.sort((a, b) => Number(b.accumulation_score) - Number(a.accumulation_score));
+  else if (sortBy === "price_asc") rows.sort((a, b) => Number(a.latest_price) - Number(b.latest_price));
+  else if (sortBy === "price_desc") rows.sort((a, b) => Number(b.latest_price) - Number(a.latest_price));
+  else rows.sort((a, b) => Number(b.buy_score) - Number(a.buy_score));
+
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="12" class="table-empty">当前筛选条件下暂无饰品（可取消「仅看建议/关注」或清空关键词）</td></tr>`;
+    return;
+  }
+
+  body.innerHTML = rows.map((c, idx) => {
+    const score = Number(c.buy_score || 0);
+    const barCol = score >= 66 ? "var(--up)" : score >= 56 ? "var(--warn)" : "var(--brand)";
+    const vCls = c.verdict === "建议买入" ? "pill-up" : c.verdict === "可小额关注" ? "pill-warn" : c.verdict === "回避" ? "pill-live" : "";
+    const pUp = Number(c.p_up || 0.5);
+    return `<tr>
+      <td class="is-num">${idx + 1}</td>
+      <td><span class="clickable-item" data-buy-item="${escapeHtml(c.item_id)}" title="${escapeHtml(c.item_id)}">${escapeHtml(itemName(c.item_id))}</span></td>
+      <td><span class="pill" style="font-size:10px">${BUY_CAT_LABELS[c.category] || c.category || "--"}</span></td>
+      <td class="is-num">${money(c.latest_price)}</td>
+      <td class="is-num"><div class="pnl-bar-wrap"><span class="pnl-bar-track"><i style="width:${Math.min(100, Math.round(score))}%;background:${barCol}"></i></span><strong style="color:${barCol}">${score.toFixed(1)}</strong></div></td>
+      <td class="is-num ${pUp >= 0.55 ? "is-up" : pUp <= 0.45 ? "is-down" : ""}">${percent(pUp, 1)}</td>
+      <td class="is-num">${signedPercent(c.gross_return)}</td>
+      <td class="is-num ${Number(c.net_return) >= 0 ? "is-up" : "is-down"}"><b>${signedPercent(c.net_return)}</b></td>
+      <td class="is-num">${fixed(c.accumulation_score, 0)}</td>
+      <td class="is-num">${percent(c.horizon_vol, 1)}</td>
+      <td><span class="pill ${vCls}">${escapeHtml(c.verdict)}</span></td>
+      <td><span class="card-sub">${escapeHtml(c.driver || c.phase || "")}</span></td>
+    </tr>`;
+  }).join("");
+
+  body.querySelectorAll("[data-buy-item]").forEach((el) => {
+    el.addEventListener("click", () => jumpToItem(el.dataset.buyItem));
+  });
+}
+
 async function runBuyRanking() {
   const horizon = byId("horizonSelect")?.value || "14";
   const platform = byId("platformSelect")?.value || "buff";
+  const focus = byId("buyFocus")?.value || "all";
+  const body = byId("buyList");
+  const btn = byId("buyRefreshBtn");
+  if (btn) btn.disabled = true;
+  if (body) body.innerHTML = `<tr><td colspan="12" class="table-empty">正在基于最新真实 SteamDT 行情计算全量买入推荐值...</td></tr>`;
   try {
     const [buyP, horP] = await Promise.all([
-      fetchJson(`/api/market/buy-ranking?limit=25&horizon=${horizon}&platform=${encodeURIComponent(platform)}`),
-      fetchJson(`/api/market/horizon-comparison?limit=10&platform=${encodeURIComponent(platform)}`),
+      fetchJson(`/api/market/buy-ranking?source=real&limit=800&focus=${encodeURIComponent(focus)}&horizon=${horizon}&platform=${encodeURIComponent(platform)}&include_withdraw=1`),
+      fetchJson(`/api/market/horizon-comparison?limit=10&platform=${encodeURIComponent(platform)}`).catch(() => ({ comparison: {} })),
     ]);
     const rk = buyP.ranking || {};
+    state.buyCandidates = rk.candidates || [];
+    const nm = {};
+    state.buyCandidates.forEach((c) => {
+      if (c.item_id && c.display_name) nm[c.item_id] = c.display_name;
+    });
+    registerZhNames(nm);
+
     byId("buySummary").textContent = rk.summary || "--";
-    byId("buyItemCount").textContent = rk.item_count ?? "--";
+    byId("buyItemCount").textContent = rk.item_count != null ? `${rk.item_count} 品` : "--";
     byId("buyCostRate").textContent = percent(rk.cost_rate);
     byId("buyProfitableCount").textContent = rk.profitable_count ?? 0;
     byId("buyQualifiedCount").textContent = rk.qualified_count ?? 0;
     byId("buyBestNet").textContent = signedPercent(rk.best_net_return);
     byId("riskMedianProb").textContent = percent(rk.risk_summary?.median_prob_clear_cost, 1);
 
-    const list = byId("buyList");
-    list.innerHTML = "";
-    (rk.candidates || []).slice(0, 12).forEach((c) => {
-      const div = document.createElement("div");
-      div.className = "buy-row";
-      div.innerHTML = `
-        <span class="rank-num">${c.rank}</span>
-        <span><b>${escapeHtml(itemName(c.item_id))}</b><br/><small style="color:var(--muted)">${escapeHtml(c.phase)} · 建议仓位 ${positionPct(c.suggested_position)}</small></span>
-        <span class="mono" style="text-align:right">毛 ${signedPercent(c.gross_return)}</span>
-        <span class="mono ${c.net_return >= 0 ? "is-up" : "is-down"}" style="text-align:right"><b>净 ${signedPercent(c.net_return)}</b></span>
-        <span class="mono" style="text-align:right">波动 ${percent(c.horizon_vol, 1)}</span>
-        <span class="pill ${c.verdict === "值得买入" ? "pill-up" : ""}">${escapeHtml(c.verdict)}</span>
-      `;
-      div.addEventListener("click", () => jumpToItem(c.item_id));
-      list.appendChild(div);
-    });
+    renderBuyTable();
 
     const comp = horP.comparison || {};
     byId("horizonVerdict").textContent = comp.verdict || "--";
@@ -1229,6 +1285,9 @@ async function runBuyRanking() {
     state.buyLoaded = true;
   } catch (err) {
     byId("buySummary").textContent = `扫描失败：${err.message || err}`;
+    if (body) body.innerHTML = `<tr><td colspan="12" class="table-empty">计算失败：${escapeHtml(err.message || err)}</td></tr>`;
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -2418,6 +2477,10 @@ function wireEvents() {
   byId("radarFocus")?.addEventListener("change", runDirectionRadar);
   byId("marketReportBtn")?.addEventListener("click", runMarketReport);
   byId("buyRefreshBtn")?.addEventListener("click", runBuyRanking);
+  byId("buyFocus")?.addEventListener("change", runBuyRanking);
+  byId("buySort")?.addEventListener("change", renderBuyTable);
+  byId("buyFilterInput")?.addEventListener("input", renderBuyTable);
+  byId("buyOnlyActionable")?.addEventListener("change", renderBuyTable);
   byId("btRunButton")?.addEventListener("click", runStrategyBacktest);
   byId("paperOrderButton")?.addEventListener("click", submitPaperOrder);
   byId("paperItem")?.addEventListener("change", syncPaperQuoteInput);

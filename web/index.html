@@ -289,20 +289,72 @@
         <article class="card">
           <div class="card-head">
             <div>
-              <h3>扣成本净收益买入排行</h3>
-              <span class="card-sub" id="buySummary">按当前平台精确往返成本与 T+7 约束过滤</span>
+              <h3>全量真实饰品买入推荐值排行（扣成本 · 含 T+7）</h3>
+              <span class="card-sub" id="buySummary">按方向概率(35%) + 扣费净收益(30%) + 威科夫承接(20%) + 波动稳定性(15%) 综合排序</span>
             </div>
-            <button id="buyRefreshBtn" class="btn btn-ghost" type="button">刷新扫描</button>
+            <button id="buyRefreshBtn" class="btn btn-primary" type="button">刷新全量排行</button>
+          </div>
+          <div class="toolbar-row" style="margin-bottom:12px">
+            <label><span>聚焦池</span>
+              <select id="buyFocus" class="ctrl-select">
+                <option value="all" selected>全部真实标的 (300~500品)</option>
+                <option value="gun_glove_core">枪皮+手套 (几十/百/千元档)</option>
+                <option value="tier_1000">仅千元档 (¥1,000~¥9,999)</option>
+                <option value="tier_100">仅百元档 (¥100~¥999)</option>
+                <option value="tier_10">仅几十元档 (&lt;¥100)</option>
+                <option value="gun">仅枪皮</option>
+                <option value="glove">仅手套</option>
+                <option value="knife">仅刀具</option>
+                <option value="case">仅武器箱</option>
+              </select>
+            </label>
+            <label><span>排序维度</span>
+              <select id="buySort" class="ctrl-select">
+                <option value="buy_score" selected>买入推荐值 (高→低)</option>
+                <option value="net_return">扣费净收益 (高→低)</option>
+                <option value="p_up">上涨概率 P(UP)</option>
+                <option value="accumulation_score">威科夫承接分</option>
+                <option value="price_asc">价格 (低→高)</option>
+                <option value="price_desc">价格 (高→低)</option>
+              </select>
+            </label>
+            <label style="flex:1;min-width:160px"><span>筛关键词（中/英文）</span>
+              <input id="buyFilterInput" class="ctrl-input" type="search" placeholder="如 AK / 手套 / 印花集 / 红线" />
+            </label>
+            <label class="live-check" style="margin-bottom:6px">
+              <input id="buyOnlyActionable" type="checkbox" />
+              <span>仅看建议/关注</span>
+            </label>
           </div>
           <div class="grid-auto-stats" style="margin-bottom:12px">
-            <div class="stat-box"><span>扫描标的</span><b id="buyItemCount">--</b></div>
-            <div class="stat-box"><span>往返成本</span><b id="buyCostRate">--</b></div>
+            <div class="stat-box"><span>已排真实标的</span><b id="buyItemCount">--</b></div>
+            <div class="stat-box"><span>往返保本成本</span><b id="buyCostRate">--</b></div>
             <div class="stat-box"><span>净收益为正</span><b id="buyProfitableCount">--</b></div>
-            <div class="stat-box"><span>达标可买</span><b id="buyQualifiedCount">--</b></div>
+            <div class="stat-box"><span>建议买入</span><b id="buyQualifiedCount">--</b></div>
             <div class="stat-box"><span>最高净收益</span><b id="buyBestNet">--</b></div>
             <div class="stat-box"><span>中位覆盖成本概率</span><b id="riskMedianProb">--</b></div>
           </div>
-          <div id="buyList" class="buy-bar" style="margin-bottom:14px"></div>
+          <div class="table-wrap" style="max-height:620px;overflow-y:auto;margin-bottom:14px">
+            <table>
+              <thead>
+                <tr>
+                  <th class="is-num">#</th>
+                  <th>饰品（点击跳总览）</th>
+                  <th>品类</th>
+                  <th class="is-num">最新真实价</th>
+                  <th class="is-num">买入推荐值</th>
+                  <th class="is-num">P(UP)</th>
+                  <th class="is-num">毛预测</th>
+                  <th class="is-num">扣费净收益</th>
+                  <th class="is-num">威科夫承接</th>
+                  <th class="is-num">周期波动</th>
+                  <th>结论</th>
+                  <th>主驱动理由</th>
+                </tr>
+              </thead>
+              <tbody id="buyList"><tr><td colspan="12" class="table-empty">正在计算全部真实饰品的买入推荐值...</td></tr></tbody>
+            </table>
+          </div>
           <div class="card-head">
             <h3>持有周期历史实测对比（非外推）</h3>
             <span class="card-sub" id="horizonVerdict">成本按次收取，不随持有期摊薄</span>

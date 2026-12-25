@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass
 import math
 import statistics
 from pathlib import Path
+from typing import Any
 
 from .config import DEFAULT_DATA_FILE
 from .costs import DEFAULT_COST_MODEL, CostModel
@@ -586,3 +587,210 @@ def build_buy_ranking(
         risk_summary=_risk_summary(candidates, horizon),
         candidates=candidates[:limit],
     )
+
+
+_REAL_BUY_RANKING_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, object]]] = {}
+
+
+def build_real_buy_ranking(
+    *,
+    horizon: int = 7,
+    cost_model: CostModel = DEFAULT_COST_MODEL,
+    focus: str = "all",
+    limit: int = 600,
+    include_withdraw: bool = False,
+) -> dict[str, object]:
+    """基于全量已同步的真实 SteamDT 饰品池（300~500 品）计算买入推荐值并全量排序。
+
+    综合四个可解释维度（严格无前视，绝不使用模拟 CSV 数据）：
+      - 方向堆叠概率 `P(UP)`（权重 35%）；
+      - 扣除精确平台往返成本后的净收益 `net_return`（权重 30%，固定 [-5%,+5%] 锚定）；
+      - 威科夫纯曲线承接分（CLV / 影线 / 重心抬升 / 极差压缩，权重 20%）；
+      - 风险波动稳定性（权重 15%）。
+    """
+    import time
+
+    from .ai_autopilot import (
+        DEFAULT_WITHDRAW_RATES,
+        _fit_engines_as_of,
+        _prepare_panel_data,
+        _score_universe,
+        item_category,
+        item_matches_focus,
+    )
+    from .real_data import get_chinese_name_map, load_real_kline_dataset
+
+    grouped, _ = load_real_kline_dataset()
+    if not grouped:
+        return {
+            "source": "steamdt_real",
+            "item_count": 0,
+            "pool_total": 0,
+            "generated_from": "无本地真实行情",
+            "cost_rate": round(cost_model.round_trip_rate, 4),
+            "net_threshold": BUY_NET_THRESHOLD,
+            "profitable_count": 0,
+            "qualified_count": 0,
+            "best_net_return": 0.0,
+            "summary": "尚未同步真实 SteamDT 行情，请等待后台自动拉取完成后刷新。",
+            "risk_summary": {},
+            "candidates": [],
+        }
+
+    eff_cm = cost_model
+    if include_withdraw and eff_cm.withdraw_fee_rate <= 0:
+        w = DEFAULT_WITHDRAW_RATES.get(eff_cm.platform, 0.0)
+        if w > 0:
+            eff_cm = CostModel(
+                platform=eff_cm.platform,
+                fee_rate=eff_cm.fee_rate,
+                withdraw_fee_rate=w,
+                half_spread=eff_cm.half_spread,
+                slippage=eff_cm.slippage,
+                capital_rate_annual=eff_cm.capital_rate_annual,
+                trade_lock_days=eff_cm.trade_lock_days,
+            )
+
+    last_date_global = max((recs[-1].date for recs in grouped.values() if recs))
+    cache_key = (
+        len(grouped),
+        last_date_global.isoformat(),
+        int(horizon),
+        eff_cm.platform,
+        round(eff_cm.round_trip_rate, 5),
+        focus.strip().lower(),
+        int(limit),
+    )
+    now = time.monotonic()
+    cached = _REAL_BUY_RANKING_CACHE.get(cache_key)
+    if cached is not None and (now - cached[0]) < 120.0:
+        return cached[1]
+
+    panel = _prepare_panel_data(grouped)
+    all_dates = panel["dates"]
+    as_of = all_dates[-1] if all_dates else last_date_global
+    bundle = _fit_engines_as_of(panel, as_of, horizon, "blend")
+    scores = _score_universe(bundle, panel, as_of)
+    close_map = panel["close_by_date_item"].get(as_of, {})
+    vol_map = panel["vol_by_date_item"].get(as_of, {})
+    zh_map = get_chinese_name_map(list(grouped.keys()))
+
+    cost_rate = eff_cm.breakeven_move(horizon)
+    rows: list[dict[str, object]] = []
+    for iid, recs in grouped.items():
+        if not recs:
+            continue
+        px = float(close_map.get(iid, recs[-1].price))
+        if px <= 0 or not item_matches_focus(iid, px, focus):
+            continue
+        sc = scores.get(iid)
+        # 严格无前视：仅取该标的最新日期的真实特征
+        p_up = float(sc["p_up"]) if sc else 0.5
+        gross_ret = float(sc["exp_ret"]) if sc else 0.0
+        driver = str(sc["driver"]) if sc else "新同步/样本积累中"
+        feats = sc.get("features") if sc else None
+
+        # 计算威科夫曲线承接分（0~100，基于 7d CLV、影线差、重心抬升与滞后补涨）
+        if feats and len(feats) >= 16:
+            clv7 = float(feats[10])         # [-0.5, +0.5]
+            wick7 = float(feats[11])        # [-3, +3]
+            h_low = float(feats[13])        # [-3, +3]
+            ll_mkt3 = float(feats[2])       # 滞后补涨
+            wyckoff_score = _clamp(
+                50.0 + clv7 * 55.0 + wick7 * 6.0 + h_low * 5.0 + ll_mkt3 * 4.0,
+                5.0,
+                95.0,
+            )
+        else:
+            wyckoff_score = 50.0
+
+        daily_vol = float(vol_map.get(iid, 0.025))
+        if daily_vol <= 0:
+            daily_vol = max(ewma_volatility([float(r.price) for r in recs]), 0.005)
+        h_vol = horizon_volatility(daily_vol, horizon)
+        net_ret = eff_cm.net_return(gross_ret, horizon)
+        prob_clear = prob_clear_cost(h_vol, cost_rate)
+        pos = suggested_position(h_vol, DEFAULT_RISK_BUDGET, DEFAULT_MAX_POSITION)
+        lvl = risk_level(h_vol)
+
+        # 联合买入推荐值（0~100）
+        p_score = _clamp((p_up - 0.30) / 0.45, 0.0, 1.0) * 100.0
+        n_score = _net_score(net_ret)
+        vol_score = _clamp(100.0 - (h_vol / 0.20) * 100.0, 0.0, 100.0)
+        buy_score = _clamp(
+            p_score * 0.35 + n_score * 0.30 + wyckoff_score * 0.20 + vol_score * 0.15,
+            0.0,
+            100.0,
+        )
+
+        if buy_score >= 66.0 and p_up >= 0.56 and net_ret >= 0.005:
+            verdict = "建议买入"
+        elif buy_score >= 56.0 and (net_ret >= -0.01 or p_up >= 0.58):
+            verdict = "可小额关注"
+        elif buy_score >= 44.0:
+            verdict = "观望"
+        else:
+            verdict = "回避"
+
+        cat = item_category(iid)
+        rows.append(
+            {
+                "item_id": iid,
+                "display_name": zh_map.get(iid, iid),
+                "category": cat,
+                "latest_price": round(px, 2),
+                "last_date": recs[-1].date.isoformat(),
+                "p_up": round(p_up, 4),
+                "gross_return": round(gross_ret, 4),
+                "net_return": round(net_ret, 4),
+                "cost_rate": round(cost_rate, 4),
+                "buy_score": round(buy_score, 1),
+                "verdict": verdict,
+                "accumulation_score": round(wyckoff_score, 1),
+                "horizon_vol": round(h_vol, 4),
+                "prob_clear_cost": round(prob_clear, 4),
+                "suggested_position": round(pos, 4),
+                "risk_level": lvl,
+                "phase": driver,
+                "driver": driver,
+            }
+        )
+
+    rows.sort(key=lambda r: (float(r["buy_score"]), float(r["net_return"]), float(r["p_up"])), reverse=True)
+    for i, r in enumerate(rows, start=1):
+        r["rank"] = i
+
+    profitable = sum(1 for r in rows if float(r["net_return"]) > 0)
+    qualified = sum(1 for r in rows if r["verdict"] == "建议买入")
+    watch = sum(1 for r in rows if r["verdict"] == "可小额关注")
+    best_net = max((float(r["net_return"]) for r in rows), default=0.0)
+    med_prob = statistics.median([float(r["prob_clear_cost"]) for r in rows]) if rows else 0.0
+    med_vol = statistics.median([float(r["horizon_vol"]) for r in rows]) if rows else 0.0
+
+    payload: dict[str, object] = {
+        "source": "steamdt_real",
+        "as_of_date": as_of.isoformat(),
+        "focus": focus,
+        "pool_total": len(grouped),
+        "item_count": len(rows),
+        "generated_from": f"SteamDT 真实行情 ({as_of.isoformat()}) · 平台 {eff_cm.platform.upper()} · 往返保本 {cost_rate * 100:.2f}% · T+{eff_cm.trade_lock_days}",
+        "cost_rate": round(cost_rate, 4),
+        "net_threshold": BUY_NET_THRESHOLD,
+        "profitable_count": profitable,
+        "qualified_count": qualified,
+        "watch_count": watch,
+        "best_net_return": round(best_net, 4),
+        "summary": (
+            f"全量扫描真实 {len(rows)} 品（总池 {len(grouped)} 品）· 截止 {as_of.isoformat()} · "
+            f"建议买入 {qualified} 品 · 可小额关注 {watch} 品 · 扣费净收益为正 {profitable} 品"
+        ),
+        "risk_summary": {
+            "median_prob_clear_cost": round(med_prob, 4),
+            "median_horizon_vol": round(med_vol, 4),
+        },
+        "candidates": rows[: max(1, min(int(limit), 1000))],
+    }
+    if len(_REAL_BUY_RANKING_CACHE) > 24:
+        _REAL_BUY_RANKING_CACHE.clear()
+    _REAL_BUY_RANKING_CACHE[cache_key] = (now, payload)
+    return payload
