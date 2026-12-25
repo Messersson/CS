@@ -99,7 +99,34 @@ sudo certbot --nginx -d your-domain.example.com
 
 ---
 
-## 五、数据备份建议
+## 五、线上更新（一键脚本 + GitHub Actions 自动部署）
+
+### 方式 1：服务器上一键安全更新
+每次 `git push` 后，在服务器上运行：
+```bash
+cd /opt/cs-quant
+bash deploy/update.sh
+```
+脚本会自动完成：**备份核心状态文件 → `git pull --ff-only` → 重建/重启服务（自动识别 Docker 或 `systemd`）→ 等待 `/api/health` 就绪检查**。
+
+### 方式 2：GitHub Actions 推送即自动线上更新（推荐）
+已内置 [.github/workflows/ci.yml](.github/workflows/ci.yml)（自动跑 `node --check` + `pytest` + Docker 镜像构建校验）与 [.github/workflows/deploy.yml](.github/workflows/deploy.yml)（SSH 自动部署）。
+
+在 GitHub 仓库页面 **`Settings → Secrets and variables → Actions → New repository secret`** 配置以下密钥即可启用推送即上线：
+
+| Secret 名称 | 说明 | 必填 |
+|---|---|---|
+| `SERVER_HOST` | 服务器公网 IP 或域名 | 是 |
+| `SERVER_USER` | SSH 登录用户名（如 `ubuntu` / `root`） | 是 |
+| `SERVER_SSH_KEY` | 部署专用 SSH 私钥全文 | 是 |
+| `SERVER_PORT` | SSH 端口（默认 `22`） | 否 |
+| `DEPLOY_DIR` | 服务器项目路径（默认 `/opt/cs-quant`） | 否 |
+
+> 未配置上述 Secret 前，`deploy.yml` 会安全跳过远程部署，不会误报红灯。
+
+---
+
+## 六、数据备份建议
 建议通过 `crontab -e` 每天备份核心状态文件（排除可重新拉取的大缓存）：
 ```bash
 0 4 * * * tar -czf /opt/backups/cs-quant-data-$(date +\%F).tar.gz -C /opt/cs-quant/data model_state.json optimizer_history.jsonl forecast_ledger.jsonl real_market_14d.jsonl ai_autopilot_account.json paper_account.json ai_trade_journal.jsonl 2>/dev/null || true

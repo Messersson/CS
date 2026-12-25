@@ -33,6 +33,7 @@ __pycache__/
 .venv/
 venv/
 logs/
+backups/
 *.log
 *.bak
 .DS_Store
