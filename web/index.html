@@ -93,6 +93,41 @@
     <main class="shell-main">
       <!-- ==================== 1. 总览（10秒决策驾驶舱） ==================== -->
       <section class="view-panel is-visible" data-view="overview">
+        <div class="mkt-overview-strip" id="mktOverviewStrip">
+          <div class="mkt-idx-card">
+            <div class="mkt-idx-head">
+              <span>CS2 大盘指数 <small class="pill" style="font-size:10px;padding:0 5px">SteamDT 官方</small></span>
+              <span class="card-sub" id="mktIdxTime">--</span>
+            </div>
+            <div class="mkt-idx-body">
+              <div>
+                <div class="mkt-idx-val" id="mktIdxValue">--</div>
+                <div class="mkt-idx-diff" id="mktIdxDiff">--</div>
+              </div>
+              <svg id="mktIdxSpark" class="mkt-spark" viewBox="0 0 180 54" preserveAspectRatio="none" aria-label="24小时大盘分时"></svg>
+            </div>
+          </div>
+
+          <div class="mkt-sectors-card">
+            <div class="mkt-idx-head">
+              <span>一级板块强弱（本地真实池）</span>
+              <span class="card-sub" id="mktPoolMeta">--</span>
+            </div>
+            <div id="mktSectorList" class="mkt-sector-list"></div>
+          </div>
+
+          <div class="mkt-movers-card">
+            <div class="mkt-idx-head">
+              <span>真实涨跌幅榜（点击跳总览）</span>
+              <div class="mkt-mover-tabs">
+                <button type="button" class="mkt-tab is-active" data-mover-tab="gainers">涨幅榜</button>
+                <button type="button" class="mkt-tab" data-mover-tab="losers">跌幅榜</button>
+              </div>
+            </div>
+            <div id="mktMoversList" class="mkt-movers-list"></div>
+          </div>
+        </div>
+
         <div class="kpi-strip">
           <article class="kpi-tile tone-up" id="kpiDirTile">
             <div class="kpi-label"><span>高置信方向概率</span><span id="kpiDirTier">--</span></div>

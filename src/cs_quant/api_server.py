@@ -34,6 +34,7 @@ from .ai_autopilot import (
     step_autopilot_live,
     withdraw_from_autopilot,
 )
+from .market_overview import get_market_overview
 from .market_report import build_market_flow_report
 from .auto_optimizer import (
     backfill_ledger_from_records,
@@ -269,6 +270,10 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(list_llm_config())
             elif parsed.path == "/api/market/report":
                 self._handle_market_report(parsed.query)
+            elif parsed.path == "/api/market/overview":
+                params = parse_qs(parsed.query)
+                ref = params.get("refresh", ["0"])[0] in {"1", "true", "yes", "on"}
+                self._send_json({"overview": get_market_overview(refresh=ref)})
             elif parsed.path == "/api/market/buy-ranking":
                 self._handle_buy_ranking(parsed.query)
             elif parsed.path == "/api/market/horizon-comparison":

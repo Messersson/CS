@@ -3221,6 +3221,7 @@ async function refreshRealPoolBadge() {
       if (state.view === "paper" || state.paperLoaded) loadPaperStatus();
       if (state.view === "autopilot" && state.autopilotMode === "live") loadAutopilotLive();
       if (state.view === "overview" && state.data) loadHistory30mForCurrent();
+      if (state.view === "overview") loadMarketOverview(true);
       state.radarLoaded = false;
       state.buyLoaded = false;
       fetchJson("/api/items").then((p) => {
@@ -3467,10 +3468,95 @@ async function applySystemUpdate() {
   }
 }
 
+let _mktOverviewData = null;
+let _mktMoverTab = "gainers";
+
+function renderMarketOverview() {
+  const ov = _mktOverviewData;
+  if (!ov) return;
+  const idx = ov.index || null;
+  const valEl = byId("mktIdxValue");
+  const diffEl = byId("mktIdxDiff");
+  const timeEl = byId("mktIdxTime");
+  const spark = byId("mktIdxSpark");
+  if (idx && idx.value != null) {
+    const up = Number(idx.diff) >= 0;
+    const cls = up ? "is-up" : "is-down";
+    const sign = up ? "+" : "";
+    if (valEl) { valEl.textContent = Number(idx.value).toFixed(2); valEl.className = `mkt-idx-val ${cls}`; }
+    if (diffEl) { diffEl.textContent = `${sign}${Number(idx.diff).toFixed(2)} (${sign}${Number(idx.diff_pct).toFixed(2)}%)`; diffEl.className = `mkt-idx-diff ${cls}`; }
+    if (timeEl && idx.updated_at) timeEl.textContent = `24h · ${String(idx.updated_at).slice(11, 16)} UTC`;
+    if (spark && Array.isArray(idx.points) && idx.points.length >= 2) {
+      const ys = idx.points.map((p) => Number(p[1]));
+      const mn = Math.min(...ys), mx = Math.max(...ys), span = Math.max(mx - mn, 0.01);
+      const pts = ys.map((y, i) => {
+        const x = (i / (ys.length - 1)) * 176 + 2;
+        const py = 49 - ((y - mn) / span) * 42;
+        return `${x.toFixed(1)},${py.toFixed(1)}`;
+      });
+      const stroke = up ? "#f04b52" : "#19c37d";
+      const fill = up ? "rgba(240,75,82,0.18)" : "rgba(25,195,125,0.18)";
+      spark.innerHTML = `<polygon points="2,52 ${pts.join(" ")} 178,52" fill="${fill}"/><polyline points="${pts.join(" ")}" fill="none" stroke="${stroke}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    }
+  } else if (valEl) {
+    valEl.textContent = "--";
+  }
+
+  if (byId("mktPoolMeta")) byId("mktPoolMeta").textContent = `${ov.pool_size || 0} 品 · ${ov.latest_date || "--"}`;
+  const secHost = byId("mktSectorList");
+  if (secHost) {
+    secHost.innerHTML = (ov.sectors || []).map((s) => {
+      const up = Number(s.avg_ret_1d) >= 0;
+      return `<div class="mkt-sector-chip" title="7日均值 ${signedPercent(s.avg_ret_7d)} · 当日上涨占比 ${percent(s.up_ratio_1d, 0)}">
+        <span>${escapeHtml(s.label)} <small>${s.count}品</small></span>
+        <b class="${up ? "is-up" : "is-down"}">${signedPercent(s.avg_ret_1d)}</b>
+        <small>7日 ${signedPercent(s.avg_ret_7d)}</small>
+      </div>`;
+    }).join("");
+  }
+
+  const mHost = byId("mktMoversList");
+  if (mHost) {
+    const rows = (_mktMoverTab === "losers" ? ov.top_losers : ov.top_gainers) || [];
+    mHost.innerHTML = rows.slice(0, 6).map((m) => {
+      const up = Number(m.ret_1d) >= 0;
+      return `<div class="mkt-mover-row" data-ov-item="${escapeHtml(m.item_id)}" title="${escapeHtml(m.item_id)} · ${money(m.price)}">
+        <span class="mkt-mover-name">${escapeHtml(itemName(m.item_id))}</span>
+        <span class="mkt-mover-ret ${up ? "is-up" : "is-down"}">${signedPercent(m.ret_1d)}</span>
+      </div>`;
+    }).join("");
+    mHost.querySelectorAll("[data-ov-item]").forEach((el) => {
+      el.addEventListener("click", () => jumpToItem(el.dataset.ovItem));
+    });
+  }
+}
+
+async function loadMarketOverview(refresh = false) {
+  try {
+    const res = await fetchJson(`/api/market/overview${refresh ? "?refresh=1" : ""}`);
+    if (res?.overview) {
+      _mktOverviewData = res.overview;
+      const nm = {};
+      [...(res.overview.top_gainers || []), ...(res.overview.top_losers || [])].forEach((m) => {
+        if (m.item_id && m.display_name) nm[m.item_id] = m.display_name;
+      });
+      registerZhNames(nm);
+      renderMarketOverview();
+    }
+  } catch (_) {}
+}
+
 async function init() {
   applyTheme(state.theme);
   updateLangButton();
   wireEvents();
+  document.querySelectorAll("[data-mover-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      _mktMoverTab = btn.dataset.moverTab || "gainers";
+      document.querySelectorAll("[data-mover-tab]").forEach((b) => b.classList.toggle("is-active", b === btn));
+      renderMarketOverview();
+    });
+  });
   initPriceChartInteractions();
   activateView(location.hash.replace(/^#/, "") || "overview", { syncHash: false });
   setStatus("连接中...");
@@ -3492,6 +3578,7 @@ async function init() {
     renderModelPicker();
     refreshRealPoolBadge();
     loadSystemVersion();
+    loadMarketOverview(false);
     await runForecast();
   } catch (err) {
     setStatus("连接失败");

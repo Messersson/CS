@@ -9,6 +9,16 @@
 
 ---
 
+## [1.8.0] - 2026-12-25
+
+### 新增（Added）
+- **SteamDT 官方 CS2 大盘实时指数 & 本地 701 品板块轮动/涨跌幅榜**：
+  - 新增 `src/cs_quant/market_overview.py` 与 `/api/market/overview` 接口，调用官方开放平台 `GET /open/cs2/broad/v1/index`（带 10 分钟缓存与 `data/steamdt_broad_index.json` 落盘兜底）；
+  - 在 `总览` 顶部新增紧凑三栏实时条：**CS2 大盘实时指数 + 24h 分时折线图**、**一级板块强弱（枪皮/手套/刀皮/武器箱/探员 1日 & 7日涨跌）**、**真实涨跌幅榜（一键切换涨幅/跌幅，点击跳转总览）**；
+  - 纳入 `auto_sync.py` 每 30 分钟自动刷新队列。
+
+---
+
 ## [1.7.1] - 2026-12-25
 
 ### 性能（Performance）

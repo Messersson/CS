@@ -929,6 +929,14 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
             except Exception:
                 pass
 
+            # 每 30 分钟同步刷新 SteamDT 官方大盘实时指数缓存
+            try:
+                from .market_overview import get_market_overview
+
+                get_market_overview(refresh=True)
+            except Exception:
+                pass
+
             # 每 30 分钟自动对在仓/关注/基准标的重新预测并追加保留历史预测曲线档案
             reforecast_meta: dict[str, Any] = {}
             try:

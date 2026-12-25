@@ -10,6 +10,7 @@ data/llm_config.json
 
 # Large SteamDT market caches & generated artifacts
 data/steamdt_base_items.json
+data/steamdt_broad_index.json
 data/steamdt_base_probe.json
 data/steamdt_*.html
 data/sim_*.csv
