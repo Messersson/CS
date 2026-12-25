@@ -11,6 +11,7 @@ from .config import DEFAULT_DATA_FILE, DEFAULT_HORIZON, ROOT_DIR, WEB_DIR
 from .costs import DEFAULT_COST_MODEL, CostModel, describe_cost_presets, get_cost_preset
 from .gpt_forecast import GPTForecastError, gpt_forecast_item
 from .data import group_by_item, load_market_data
+from . import __version__
 from .ai_autopilot import (
     build_autopilot_snapshot,
     load_autopilot_account,
@@ -142,13 +143,13 @@ def _autopilot_cfg_from_body(body: dict[str, object]) -> dict[str, object]:
 
 
 class QuantRequestHandler(BaseHTTPRequestHandler):
-    server_version = "CSSkinQuant/0.1"
+    server_version = f"CSSkinQuant/{__version__}"
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         try:
             if parsed.path == "/api/health":
-                self._send_json({"ok": True, "service": "cs-skin-quant"})
+                self._send_json({"ok": True, "service": "cs-skin-quant", "version": __version__})
             elif parsed.path == "/api/items":
                 self._handle_items(parsed.query)
             elif parsed.path == "/api/items/search":

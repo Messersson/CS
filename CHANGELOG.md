@@ -1,0 +1,32 @@
+# 更新日志（CHANGELOG）
+
+本项目遵循 [语义化版本 2.0.0（SemVer）](https://semver.org/lang/zh-CN/)：`MAJOR.MINOR.PATCH`。
+- **MAJOR**：不兼容的架构/接口/账本结构变更
+- **MINOR**：向后兼容的新功能页面、模型或接口
+- **PATCH**：Bug 修复、界面细节优化、参数微调与文档更新
+
+发布新版本可使用辅助脚本：`python scripts/release.py patch|minor|major [--dry-run]`
+
+---
+
+## [1.0.0] - 2026-12-25
+
+### 新增（Added）
+- **量化核心与风控升级**：精确乘法往返成本模型（7 大平台预设 + 提现费率 + 强制 CS2 T+7 锁定）、`GARCH(1,1)` / `HAR` 波动率预测、`VaR/CVaR`、显著性门控分数凯利仓位、Benjamini-Hochberg FDR 多重检验修正、保形预测区间校准与事件驱动策略回测。
+- **真实 SteamDT 数据管线与自动同步**：修复 `type=1`/`type=2` 混淆问题，融合 365 日真实日线 OHLC 与 1 小时高频微观结构；内置后台自动增量同步线程（`auto_sync.py`，启动即运行、每 30 分钟增量更新），支持全库 **45,000+ 饰品** 中英文即时检索与一键拉取并入全局真实池（`/api/items/search`、`/api/items/pull`、`/api/data/sync-status`）。
+- **曲线主力与高置信方向模型**：新增无成交量纯曲线威科夫检测模式、`wyckoff_panel` 面板模型与 17 维黄金特征方向堆叠分类器（`LR + HGB + ExtraTrees`，置信度门控与 `ABSTAIN` 机制）。
+- **`AI 托管` 新功能页面（`#autopilot`）**：
+  - 默认「持续托管账户（从今日起算）」，严格禁止回溯历史日期伪造盈利（`_live_account_is_honest()` 自动审计清零），强制执行 T+7 交易冷却期；
+  - 独立「历史因果回测（研究用）」模式，绝不污染实盘账户与真实训练档案；
+  - 初始资产完全由用户输入（最低 ¥100，跨 `AI 托管 / 策略回测 / 模拟实盘重置` 自动记忆联动）；
+  - 精确区分 **平台交易手续费 + 滑点 + 在仓预计变现费 + 提现手续费**，内置 **6 大平台真实到手盈亏横向对比表**；
+  - 永久真实交易训练档案（`data/ai_trade_journal.jsonl`），完整记录买入/卖出时间、真实盘口 OHLC、子模型概率拆分、买入分析原因及 17 维无前视特征向量，支持一键导出 CSV/JSONL。
+- **全自动闭环学习与防过拟合验证**：14 天滚动保留库（预测曲线 vs 真实走势）；每 30 分钟随行情同步自动执行 `run_optimization_cycle()`（点预测防退化闸门）与 `compute_direction_weights_from_journal()`（仅用 `live_autopilot` 且满 T+7 成交，≥20 笔门槛 + 时序 70/30 样本外 Brier 验证闸门，自动更新 `LR / HGB / ET` 线上权重）。
+- **前端终端重设计与中英文一键切换**：全新 `CS QUANT PRO` 暗色/亮色双主题终端（10 个视图），顶部新增 **`中文名 ⇄ EN`** 一键全局切换按钮（对接本地 SteamDT 官方中文词典，中英文混合检索）。
+- **模拟实盘防作弊加固**：成交价与成交日期完全锁定服务器端最新 SteamDT 真实行情与当日系统日期（`#paperQuote` 只读），强制 T+7 拦截。
+- **部署与工程化**：补齐 `requirements.txt`、`Dockerfile`、`docker-compose.yml`、`.dockerignore`、`.gitignore`、`.env.example`、`deploy/cs-quant.service`、`deploy/nginx.conf.example`、`deploy/update.sh`、`DEPLOY.md`、GitHub Actions（`ci.yml` + `deploy.yml`）与 SemVer 版本管理体系（`VERSION`、`CHANGELOG.md`、`scripts/release.py`）。
+
+### 验证（Verified）
+- `pytest -q`：**203 passed**
+- `node --check web/assets/app.js`：`JS SYNTAX OK`
+- `docker compose config --quiet`：`OK`
