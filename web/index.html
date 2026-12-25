@@ -938,19 +938,29 @@
         </article>
       </section>
 
-      <!-- ==================== 9. 智能体（GPT 与 vn.py） ==================== -->
+      <!-- ==================== 9. 智能体（AI 大模型与 vn.py） ==================== -->
       <section class="view-panel" data-view="agents">
         <div class="grid-2">
           <article class="card">
             <div class="card-head">
-              <div><h3>GPT 大模型二次复核</h3><span class="card-sub" id="gptStatus">可选外部复核接口</span></div>
-              <button id="gptForecastButton" class="btn btn-primary" type="button">运行 GPT 复核</button>
+              <div>
+                <h3>AI 大模型二次复核</h3>
+                <span class="card-sub" id="gptStatus">支持 DeepSeek / 智谱 / Kimi / 通义千问 / 硅基流动 / 豆包 / MiniMax / 自定义</span>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button id="llmConfigOpenBtn" class="btn btn-ghost" type="button">配置 AI 模型</button>
+                <button id="gptForecastButton" class="btn btn-primary" type="button">运行 AI 复核</button>
+              </div>
+            </div>
+            <div class="llm-active-bar" id="llmActiveBar">
+              <span class="card-sub" id="llmActiveLabel">未配置 AI 服务商，点击右上角「配置 AI 模型」接入</span>
+              <div class="llm-profile-pills" id="llmProfilePills"></div>
             </div>
             <div class="signal-row">
               <div class="signal-pill HOLD" id="gptAction">--</div>
               <div class="signal-copy">
-                <h4 id="gptSummary">点击运行获取二次研判</h4>
-                <p id="gptThesis">读取本地量化指标、主力阶段与风控计划，不凭空替代数值模型。</p>
+                <h4 id="gptSummary">点击「运行 AI 复核」获取二次研判</h4>
+                <p id="gptThesis">读取本地量化指标、威科夫主力阶段与风控计划，不凭空替代数值模型。</p>
               </div>
             </div>
             <ul id="gptDrivers" class="evidence-list"></ul>
@@ -973,6 +983,66 @@
         </div>
       </section>
     </main>
+
+    <!-- AI 服务商接入配置弹窗（两步式：选服务商 → 填接口/Key/自动获取模型） -->
+    <div id="llmConfigModal" class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="AI 模型服务商配置">
+      <div class="drawer-card llm-modal-card">
+        <div class="card-head" style="margin-bottom:10px">
+          <div>
+            <h3 id="llmModalTitle">模型</h3>
+            <span class="card-sub" id="llmModalSub">接入任意 OpenAI 兼容 AI 服务商，API Key 仅保存在本机 data/llm_config.json</span>
+          </div>
+          <button id="closeLlmModalBtn" class="btn btn-ghost btn-icon" type="button">✕</button>
+        </div>
+
+        <!-- 步骤 1：服务商网格 -->
+        <div id="llmStepSelect" class="llm-step">
+          <div class="llm-step-head">
+            <h4 class="llm-step-title">选择你的 AI 服务商</h4>
+          </div>
+          <div id="llmProviderGrid" class="llm-provider-grid"></div>
+          <div id="llmSavedListWrap" style="margin-top:14px;display:none">
+            <div class="card-sub" style="margin-bottom:6px;font-weight:600">已保存的配置（点击切换启用 / 编辑 / 删除）</div>
+            <div id="llmSavedList" class="llm-saved-list"></div>
+          </div>
+        </div>
+
+        <!-- 步骤 2：服务商接入表单 -->
+        <div id="llmStepForm" class="llm-step" style="display:none">
+          <button id="llmBackToGridBtn" class="llm-back-link" type="button">&lsaquo; 换一个服务商</button>
+          <h4 class="llm-step-title" id="llmFormTitle">接入 DeepSeek</h4>
+          <div class="llm-form-fields">
+            <label class="llm-field">
+              <span>接口地址</span>
+              <input id="llmBaseUrlInput" class="ctrl-input" type="url" placeholder="https://.../v1（OpenAI 兼容根地址）" />
+            </label>
+            <label class="llm-field">
+              <span>API Key</span>
+              <input id="llmApiKeyInput" class="ctrl-input" type="password" autocomplete="off" placeholder="粘贴 API Key" />
+              <small id="llmKeyHint" class="llm-field-hint">本地安全存储，绝不上传至 GitHub 仓库</small>
+            </label>
+            <label class="llm-field">
+              <span>备注 <small style="font-weight:400;color:var(--muted)">可选 · 区分多条同类 / 多个自定义</small></span>
+              <input id="llmLabelInput" class="ctrl-input" type="text" placeholder="例如：自定义 2 / 主力推理" />
+            </label>
+            <div class="llm-field">
+              <span>模型 ID</span>
+              <div class="llm-model-row">
+                <input id="llmModelInput" class="ctrl-input" type="text" list="llmModelDatalist" placeholder="点击「自动获取模型」或手动输入（豆包可填接入点ID）" style="flex:1" />
+                <datalist id="llmModelDatalist"></datalist>
+                <button id="llmFetchModelsBtn" class="btn btn-ghost" type="button">自动获取模型</button>
+              </div>
+              <select id="llmModelSelect" class="ctrl-select" style="display:none;margin-top:6px"></select>
+            </div>
+          </div>
+          <div id="llmFormNotice" class="llm-form-notice" style="display:none"></div>
+          <div class="llm-form-actions">
+            <button id="llmTestBtn" class="btn btn-ghost" type="button">测试连接</button>
+            <button id="llmSaveBtn" class="btn btn-primary" type="button">保存并启用</button>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <!-- 交易训练快照详情弹窗 -->
     <div id="journalDetailModal" class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="交易分析与特征快照">

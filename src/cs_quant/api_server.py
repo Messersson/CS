@@ -10,6 +10,14 @@ from .auto_sync import get_sync_status, start_auto_sync_worker, trigger_sync_asy
 from .config import DEFAULT_DATA_FILE, DEFAULT_HORIZON, ROOT_DIR, WEB_DIR
 from .costs import DEFAULT_COST_MODEL, CostModel, describe_cost_presets, get_cost_preset, sell_fee_only_model
 from .gpt_forecast import GPTForecastError, gpt_forecast_item
+from .llm_providers import (
+    activate_llm_profile,
+    delete_llm_profile,
+    fetch_provider_models,
+    list_llm_config,
+    save_llm_profile,
+    test_llm_connection,
+)
 from .data import group_by_item, load_market_data
 from . import __version__
 from .security import api_token, check_write_access
@@ -242,6 +250,8 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 self._handle_portfolio(parsed.query)
             elif parsed.path == "/api/gpt-forecast":
                 self._handle_gpt_forecast(parsed.query)
+            elif parsed.path == "/api/llm/config":
+                self._send_json(list_llm_config())
             elif parsed.path == "/api/market/report":
                 self._handle_market_report(parsed.query)
             elif parsed.path == "/api/market/buy-ranking":
@@ -337,6 +347,42 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 ret_days = max(1, min(90, int(body.get("retention_days", DEFAULT_RETENTION_DAYS))))
                 synced = sync_two_week_retention(retention_days=ret_days)
                 self._send_json({"ok": True, "retention": synced})
+            elif parsed.path == "/api/llm/profiles":
+                cfg = save_llm_profile(
+                    provider=str(body.get("provider") or "custom"),
+                    base_url=str(body.get("base_url") or ""),
+                    api_key=str(body.get("api_key") or ""),
+                    model=str(body.get("model") or ""),
+                    label=str(body.get("label") or ""),
+                    profile_id=str(body.get("profile_id") or "") or None,
+                    activate=bool(body.get("activate", True)),
+                )
+                self._send_json({"ok": True, **cfg})
+            elif parsed.path == "/api/llm/profiles/activate":
+                pid = str(body.get("profile_id") or "").strip()
+                cfg = activate_llm_profile(pid)
+                self._send_json({"ok": True, **cfg})
+            elif parsed.path == "/api/llm/profiles/delete":
+                pid = str(body.get("profile_id") or "").strip()
+                cfg = delete_llm_profile(pid)
+                self._send_json({"ok": True, **cfg})
+            elif parsed.path == "/api/llm/models":
+                res = fetch_provider_models(
+                    base_url=str(body.get("base_url") or ""),
+                    api_key=str(body.get("api_key") or ""),
+                    profile_id=str(body.get("profile_id") or "") or None,
+                    provider=str(body.get("provider") or "custom"),
+                )
+                self._send_json(res)
+            elif parsed.path == "/api/llm/test":
+                res = test_llm_connection(
+                    base_url=str(body.get("base_url") or ""),
+                    api_key=str(body.get("api_key") or ""),
+                    model=str(body.get("model") or ""),
+                    profile_id=str(body.get("profile_id") or "") or None,
+                    provider=str(body.get("provider") or "custom"),
+                )
+                self._send_json(res)
             else:
                 self._send_json({"error": "Not found"}, status=404)
         except (ValueError, KeyError, TypeError) as exc:

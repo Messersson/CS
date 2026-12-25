@@ -1,6 +1,6 @@
 [project]
 name = "cs-skin-quant"
-version = "1.1.1"
+version = "1.2.0"
 description = "CS skin trading quantitative forecasting system"
 requires-python = ">=3.10"
 dependencies = []

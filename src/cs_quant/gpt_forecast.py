@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .config import DEFAULT_DATA_FILE, DEFAULT_HORIZON
+from .llm_providers import call_chat_completions, get_active_llm_runtime
 from .pipeline import forecast_item
 
 
@@ -189,6 +191,85 @@ def call_openai_forecast(
     return analysis
 
 
+def _parse_json_object(raw_text: str) -> dict[str, Any]:
+    s = raw_text.strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.IGNORECASE)
+        s = re.sub(r"\s*```$", "", s).strip()
+    try:
+        obj = json.loads(s)
+        if isinstance(obj, dict):
+            return obj
+    except json.JSONDecodeError:
+        pass
+    m = re.search(r"\{.*\}", s, flags=re.DOTALL)
+    if m:
+        obj = json.loads(m.group(0))
+        if isinstance(obj, dict):
+            return obj
+    raise GPTForecastError("AI 返回内容不是合法 JSON 结构，请尝试更换支持 JSON 输出的模型", status=502)
+
+
+def call_configured_llm_forecast(
+    compact_payload: dict[str, Any],
+    *,
+    model_override: str | None = None,
+    timeout: int = 55,
+) -> dict[str, Any]:
+    """使用用户在界面中配置并启用的任意 OpenAI 兼容服务商执行量化二次复核。"""
+    rt = get_active_llm_runtime()
+    if rt is None:
+        raise GPTForecastError(
+            "尚未配置 AI 服务商：请先点击「配置 AI 模型」选择 DeepSeek / 智谱 / Kimi / 通义千问 或自定义接口并填写 API Key",
+            status=503,
+        )
+    use_model = str(model_override or rt["model"]).strip()
+    sys_prompt = (
+        "你是 CS2 饰品量化研究员。只能基于输入的本地量化结果、历史价格、威科夫曲线指标与风控计划做二次研判，"
+        "严禁编造外部实时价格。必须严格只返回一个 JSON 对象（不要多余说明），字段为："
+        '{"summary":"一句中文总结","action":"BUY|HOLD|SELL","plan_status":"READY|WATCH|REDUCE|BLOCKED",'
+        '"risk_level":"LOW|MEDIUM|HIGH","confidence":0.0到1.0数字,"expected_return":小数,'
+        '"target_price":数字,"position_fraction":0.0到0.5数字,"thesis":"详细中文分析理由",'
+        '"key_drivers":["驱动因素1","驱动因素2"],"risk_flags":["风险1"],'
+        '"invalidation_conditions":["失效条件1"]}。不构成投资建议。'
+    )
+    user_prompt = (
+        "请对以下 CS2 饰品量化预测结果进行二次复核，并严格按要求输出 JSON：\n"
+        + json.dumps(compact_payload, ensure_ascii=False)
+    )
+    try:
+        content, raw_resp = call_chat_completions(
+            base_url=rt["base_url"],
+            api_key=rt["api_key"],
+            model=use_model,
+            messages=[
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            timeout=timeout,
+            temperature=0.2,
+            max_tokens=1200,
+            json_mode=True,
+        )
+    except RuntimeError as exc:
+        raise GPTForecastError(str(exc), status=502) from exc
+
+    analysis = _parse_json_object(content)
+    analysis.setdefault("action", "HOLD")
+    analysis.setdefault("plan_status", "WATCH")
+    analysis.setdefault("risk_level", "MEDIUM")
+    analysis.setdefault("key_drivers", [])
+    analysis.setdefault("risk_flags", [])
+    analysis.setdefault("invalidation_conditions", [])
+    analysis["model"] = use_model
+    analysis["provider"] = rt["provider"]
+    analysis["provider_name"] = rt["provider_name"]
+    analysis["label"] = rt["label"]
+    analysis["response_id"] = raw_resp.get("id")
+    analysis["generated_at"] = datetime.now(timezone.utc).isoformat()
+    return analysis
+
+
 def gpt_forecast_item(
     item_id: str,
     data_file: Path | str = DEFAULT_DATA_FILE,
@@ -205,12 +286,11 @@ def gpt_forecast_item(
         use_live=use_live,
     )
     compact_payload = _compact_quant_payload(quant_payload)
-    model = gpt_model or os.environ.get("OPENAI_GPT_FORECAST_MODEL") or DEFAULT_GPT_MODEL
-    gpt_analysis = call_openai_forecast(compact_payload, model=model)
+    analysis = call_configured_llm_forecast(compact_payload, model_override=gpt_model)
     return {
         "item_id": item_id,
         "horizon": quant_payload["horizon"],
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "quant": compact_payload,
-        "gpt_forecast": gpt_analysis,
+        "gpt_forecast": analysis,
     }

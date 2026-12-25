@@ -4,6 +4,7 @@
 !.env.example
 data/steamdt_api_key.txt
 data/*_api_key*.txt
+data/llm_config.json
 *.pem
 *.key
 

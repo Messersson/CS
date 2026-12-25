@@ -1641,7 +1641,7 @@ async function runGptForecast() {
   if (!item) return;
   const btn = byId("gptForecastButton");
   btn.disabled = true;
-  byId("gptStatus").textContent = "请求中...";
+  byId("gptStatus").textContent = "调用 AI 复核中...";
   try {
     const params = new URLSearchParams({
       item,
@@ -1650,17 +1650,271 @@ async function runGptForecast() {
       live: byId("liveToggle").checked ? "1" : "0",
     });
     const d = await fetchJson(`/api/gpt-forecast?${params.toString()}`);
-    const rv = d.gpt_review || d;
+    const rv = d.gpt_forecast || d.gpt_review || d;
     byId("gptAction").textContent = rv.action || "--";
     byId("gptAction").className = `signal-pill ${rv.action || "HOLD"}`;
     byId("gptSummary").textContent = rv.summary || "复核完成";
     byId("gptThesis").textContent = rv.thesis || "";
-    byId("gptDrivers").innerHTML = (rv.key_drivers || []).map((t) => `<li>${escapeHtml(t)}</li>`).join("");
-    byId("gptStatus").textContent = "已完成";
+    const bullets = [
+      ...(rv.key_drivers || []).map((t) => `驱动：${t}`),
+      ...(rv.risk_flags || []).map((t) => `风险：${t}`),
+      ...(rv.invalidation_conditions || []).map((t) => `失效条件：${t}`),
+    ];
+    byId("gptDrivers").innerHTML = bullets.map((t) => `<li>${escapeHtml(t)}</li>`).join("");
+    const who = [rv.label || rv.provider_name, rv.model].filter(Boolean).join(" / ");
+    byId("gptStatus").textContent = who ? `已完成 · ${who}` : "已完成";
   } catch (err) {
-    byId("gptStatus").textContent = "未配置或不可用";
-    byId("gptSummary").textContent = "GPT 复核不可用（需配置 OPENAI_API_KEY）";
+    byId("gptStatus").textContent = "未配置或调用失败";
+    byId("gptSummary").textContent = "AI 复核暂不可用";
     byId("gptThesis").textContent = String(err.message || err);
+    if (String(err.message || "").includes("配置 AI 模型")) {
+      openLlmConfigModal();
+    }
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* ---- AI Provider Configuration (2-Step Modal) ---- */
+let _llmConfigState = { presets: [], profiles: [], active_id: null, active: null };
+let _llmEditingProvider = null;
+let _llmEditingProfileId = null;
+
+function setLlmFormNotice(text, tone = "") {
+  const el = byId("llmFormNotice");
+  if (!el) return;
+  if (!text) {
+    el.style.display = "none";
+    el.textContent = "";
+    return;
+  }
+  el.style.display = "block";
+  el.className = `llm-form-notice${tone ? ` is-${tone}` : ""}`;
+  el.textContent = text;
+}
+
+function renderLlmActiveBar() {
+  const label = byId("llmActiveLabel");
+  const pills = byId("llmProfilePills");
+  const act = _llmConfigState.active;
+  if (label) {
+    if (act) {
+      label.innerHTML = `当前启用：<b>${escapeHtml(act.label)}</b> · <span class="mono">${escapeHtml(act.model || "未选模型")}</span> <small style="color:var(--muted)">(${escapeHtml(act.api_key_masked)})</small>`;
+    } else if (_llmConfigState.env_openai_configured) {
+      label.textContent = "当前使用环境变量 OPENAI_API_KEY";
+    } else {
+      label.textContent = "未配置 AI 服务商，点击右上角「配置 AI 模型」接入";
+    }
+  }
+  if (!pills) return;
+  const list = _llmConfigState.profiles || [];
+  pills.innerHTML = list.map((p) => (
+    `<button type="button" class="pill ${p.is_active ? "pill-live" : ""}" data-llm-switch="${escapeHtml(p.id)}" title="${escapeHtml(p.base_url)} · ${escapeHtml(p.model)}">${escapeHtml(p.label)}</button>`
+  )).join("");
+  pills.querySelectorAll("[data-llm-switch]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const pid = btn.dataset.llmSwitch;
+      const { ok, data } = await postJson("/api/llm/profiles/activate", { profile_id: pid });
+      if (ok) {
+        _llmConfigState = data;
+        renderLlmActiveBar();
+        renderLlmModalGrid();
+      }
+    });
+  });
+}
+
+function renderLlmModalGrid() {
+  const grid = byId("llmProviderGrid");
+  if (grid) {
+    const activeProv = _llmConfigState.active?.provider || "";
+    grid.innerHTML = (_llmConfigState.presets || []).map((p) => `
+      <button type="button" class="llm-provider-card ${p.id === activeProv ? "is-selected" : ""}" data-llm-preset="${escapeHtml(p.id)}">
+        <span class="llm-provider-badge" style="background:${escapeHtml(p.color || "#3b82f6")}">${escapeHtml(p.badge || "AI")}</span>
+        <span class="llm-provider-meta">
+          <b>${escapeHtml(p.name)}</b>
+          <small>${escapeHtml(p.desc || "")}</small>
+        </span>
+      </button>
+    `).join("");
+    grid.querySelectorAll("[data-llm-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const preset = (_llmConfigState.presets || []).find((x) => x.id === btn.dataset.llmPreset);
+        if (preset) openLlmForm(preset, null);
+      });
+    });
+  }
+
+  const wrap = byId("llmSavedListWrap");
+  const listEl = byId("llmSavedList");
+  const saved = _llmConfigState.profiles || [];
+  if (wrap && listEl) {
+    if (!saved.length) {
+      wrap.style.display = "none";
+      listEl.innerHTML = "";
+    } else {
+      wrap.style.display = "block";
+      listEl.innerHTML = saved.map((p) => `
+        <div class="llm-saved-row ${p.is_active ? "is-active" : ""}">
+          <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+            <b>${escapeHtml(p.label)}</b>
+            <span class="card-sub"> · ${escapeHtml(p.model || "未设模型")} · ${escapeHtml(p.api_key_masked)}</span>
+          </div>
+          <div style="display:flex;gap:6px;flex:0 0 auto">
+            ${p.is_active ? `<span class="pill pill-live">启用中</span>` : `<button type="button" class="btn btn-ghost" style="height:24px;padding:0 8px;font-size:11px" data-llm-act="${escapeHtml(p.id)}">启用</button>`}
+            <button type="button" class="btn btn-ghost" style="height:24px;padding:0 8px;font-size:11px" data-llm-edit="${escapeHtml(p.id)}">编辑</button>
+            <button type="button" class="btn btn-ghost" style="height:24px;padding:0 8px;font-size:11px" data-llm-del="${escapeHtml(p.id)}">删除</button>
+          </div>
+        </div>
+      `).join("");
+      listEl.querySelectorAll("[data-llm-act]").forEach((b) => b.addEventListener("click", async () => {
+        const { ok, data } = await postJson("/api/llm/profiles/activate", { profile_id: b.dataset.llmAct });
+        if (ok) { _llmConfigState = data; renderLlmActiveBar(); renderLlmModalGrid(); }
+      }));
+      listEl.querySelectorAll("[data-llm-edit]").forEach((b) => b.addEventListener("click", () => {
+        const prof = saved.find((x) => x.id === b.dataset.llmEdit);
+        const preset = (_llmConfigState.presets || []).find((x) => x.id === prof?.provider) || { id: "custom", name: "其他 / 自定义", base_url: "", default_model: "", suggested_models: [] };
+        if (prof) openLlmForm(preset, prof);
+      }));
+      listEl.querySelectorAll("[data-llm-del]").forEach((b) => b.addEventListener("click", async () => {
+        const { ok, data } = await postJson("/api/llm/profiles/delete", { profile_id: b.dataset.llmDel });
+        if (ok) { _llmConfigState = data; renderLlmActiveBar(); renderLlmModalGrid(); }
+      }));
+    }
+  }
+}
+
+function populateLlmModelOptions(models, preferred = "") {
+  const dl = byId("llmModelDatalist");
+  const sel = byId("llmModelSelect");
+  const inp = byId("llmModelInput");
+  if (dl) dl.innerHTML = (models || []).map((m) => `<option value="${escapeHtml(m)}"></option>`).join("");
+  if (sel) {
+    if (models && models.length) {
+      sel.style.display = "block";
+      sel.innerHTML = `<option value="">从已获取的 ${models.length} 个模型中选择...</option>` + models.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join("");
+      if (preferred && models.includes(preferred)) sel.value = preferred;
+    } else {
+      sel.style.display = "none";
+      sel.innerHTML = "";
+    }
+  }
+  if (inp && preferred) inp.value = preferred;
+}
+
+function openLlmForm(preset, existingProfile) {
+  _llmEditingProvider = preset.id;
+  _llmEditingProfileId = existingProfile ? existingProfile.id : null;
+  byId("llmStepSelect").style.display = "none";
+  byId("llmStepForm").style.display = "block";
+  byId("llmFormTitle").textContent = existingProfile ? `编辑 ${existingProfile.label}` : `接入 ${preset.name}`;
+  byId("llmBaseUrlInput").value = existingProfile?.base_url || preset.base_url || "";
+  byId("llmApiKeyInput").value = "";
+  byId("llmApiKeyInput").placeholder = existingProfile?.has_key ? `已保存 ${existingProfile.api_key_masked}（留空保持不变）` : "粘贴 API Key";
+  byId("llmLabelInput").value = existingProfile?.label || "";
+  byId("llmModelInput").value = existingProfile?.model || preset.default_model || "";
+  populateLlmModelOptions(preset.suggested_models || [], existingProfile?.model || preset.default_model || "");
+  setLlmFormNotice("");
+}
+
+function showLlmStepSelect() {
+  byId("llmStepSelect").style.display = "block";
+  byId("llmStepForm").style.display = "none";
+  setLlmFormNotice("");
+}
+
+async function loadLlmConfig() {
+  try {
+    _llmConfigState = await fetchJson("/api/llm/config");
+    renderLlmActiveBar();
+    renderLlmModalGrid();
+  } catch (_) {}
+}
+
+async function openLlmConfigModal() {
+  await loadLlmConfig();
+  showLlmStepSelect();
+  byId("llmConfigModal")?.classList.add("is-open");
+}
+
+async function fetchLlmModelsUI() {
+  const btn = byId("llmFetchModelsBtn");
+  btn.disabled = true;
+  btn.textContent = "获取中...";
+  setLlmFormNotice("正在请求 /models 获取可用模型列表...");
+  try {
+    const { ok, data } = await postJson("/api/llm/models", {
+      provider: _llmEditingProvider || "custom",
+      profile_id: _llmEditingProfileId,
+      base_url: byId("llmBaseUrlInput").value.trim(),
+      api_key: byId("llmApiKeyInput").value.trim(),
+    });
+    if (ok && data.models?.length) {
+      populateLlmModelOptions(data.models, byId("llmModelInput").value.trim() || data.models[0]);
+      setLlmFormNotice(`已自动获取 ${data.models.length} 个模型，请从下拉中选择或直接修改。`, "ok");
+    } else if (ok) {
+      setLlmFormNotice("连接成功，但接口未返回模型列表，请手动填写模型 ID（豆包可填接入点ID）。", "err");
+    } else {
+      setLlmFormNotice(data.error || "获取模型失败，请检查接口地址与 API Key。", "err");
+    }
+  } catch (err) {
+    setLlmFormNotice(`获取模型失败：${err.message || err}`, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "自动获取模型";
+  }
+}
+
+async function testLlmUI() {
+  const btn = byId("llmTestBtn");
+  btn.disabled = true;
+  btn.textContent = "测试中...";
+  setLlmFormNotice("正在发送轻量测试请求...");
+  try {
+    const { ok, data } = await postJson("/api/llm/test", {
+      provider: _llmEditingProvider || "custom",
+      profile_id: _llmEditingProfileId,
+      base_url: byId("llmBaseUrlInput").value.trim(),
+      api_key: byId("llmApiKeyInput").value.trim(),
+      model: byId("llmModelInput").value.trim(),
+    });
+    if (ok) {
+      setLlmFormNotice(`连接成功！模型 ${data.model} 回复：${data.reply}`, "ok");
+    } else {
+      setLlmFormNotice(data.error || "连接测试失败", "err");
+    }
+  } catch (err) {
+    setLlmFormNotice(`连接测试失败：${err.message || err}`, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "测试连接";
+  }
+}
+
+async function saveLlmUI() {
+  const btn = byId("llmSaveBtn");
+  btn.disabled = true;
+  try {
+    const { ok, data } = await postJson("/api/llm/profiles", {
+      provider: _llmEditingProvider || "custom",
+      profile_id: _llmEditingProfileId,
+      base_url: byId("llmBaseUrlInput").value.trim(),
+      api_key: byId("llmApiKeyInput").value.trim(),
+      label: byId("llmLabelInput").value.trim(),
+      model: byId("llmModelInput").value.trim(),
+      activate: true,
+    });
+    if (ok) {
+      _llmConfigState = data;
+      renderLlmActiveBar();
+      renderLlmModalGrid();
+      setLlmFormNotice("保存并启用成功！现在可直接点击「运行 AI 复核」。", "ok");
+      setTimeout(() => byId("llmConfigModal")?.classList.remove("is-open"), 600);
+    } else {
+      setLlmFormNotice(data.error || "保存失败", "err");
+    }
+  } catch (err) {
+    setLlmFormNotice(`保存失败：${err.message || err}`, "err");
   } finally {
     btn.disabled = false;
   }
@@ -2620,7 +2874,20 @@ function wireEvents() {
     }
   });
   byId("gptForecastButton")?.addEventListener("click", runGptForecast);
+  byId("llmConfigOpenBtn")?.addEventListener("click", openLlmConfigModal);
+  byId("closeLlmModalBtn")?.addEventListener("click", () => byId("llmConfigModal")?.classList.remove("is-open"));
+  byId("llmConfigModal")?.addEventListener("click", (e) => {
+    if (e.target === byId("llmConfigModal")) byId("llmConfigModal").classList.remove("is-open");
+  });
+  byId("llmBackToGridBtn")?.addEventListener("click", showLlmStepSelect);
+  byId("llmFetchModelsBtn")?.addEventListener("click", fetchLlmModelsUI);
+  byId("llmTestBtn")?.addEventListener("click", testLlmUI);
+  byId("llmSaveBtn")?.addEventListener("click", saveLlmUI);
+  byId("llmModelSelect")?.addEventListener("change", (e) => {
+    if (e.target.value) byId("llmModelInput").value = e.target.value;
+  });
   byId("vnpyReplayButton")?.addEventListener("click", runVnpyReplay);
+  loadLlmConfig();
 }
 
 let _lastPoolCount = 0;

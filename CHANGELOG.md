@@ -9,6 +9,18 @@
 
 ---
 
+## [1.2.0] - 2026-12-25
+
+### 新增（Added）
+- **多服务商 AI 模型接入配置中心（`智能体` → `配置 AI 模型`）**：
+  - 新增 `src/cs_quant/llm_providers.py` 与 `/api/llm/config|profiles|profiles/activate|profiles/delete|models|test` 接口；
+  - 内置 **8 大 OpenAI 兼容服务商预设**（DeepSeek、智谱 GLM、Kimi 月之暗面、通义千问、硅基流动、火山方舟豆包、MiniMax、其他/自定义），支持两步式弹窗选择与自定义接口地址；
+  - 支持 **多条配置并存与一键切换**、**`自动获取模型`**（调用 `GET {base_url}/models`）、**`测试连接`**；
+  - API Key 仅保存于本机 `data/llm_config.json`（已加入 `.gitignore`），对外接口严格脱敏，永不回传明文 Key。
+- **AI 二次复核兼容所有配置服务商**：`gpt_forecast.py` 升级为通用 OpenAI 兼容 `chat/completions` 调用（自动剥离 `<think>` 与 ```json 代码块），并修复前端 `runGptForecast()` 字段映射（`d.gpt_forecast`）。
+
+---
+
 ## [1.1.1] - 2026-12-25
 
 ### 修复（Fixed）
