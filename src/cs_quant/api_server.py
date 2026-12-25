@@ -34,6 +34,7 @@ from .ai_autopilot import (
     step_autopilot_live,
     withdraw_from_autopilot,
 )
+from .market_boards import evaluate_board_forecasts
 from .market_overview import fetch_broad_market_index, get_market_overview
 from .secret_store import (
     clear_steamdt_api_key,
@@ -280,7 +281,9 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/market/overview":
                 params = parse_qs(parsed.query)
                 ref = params.get("refresh", ["0"])[0] in {"1", "true", "yes", "on"}
-                self._send_json({"overview": get_market_overview(refresh=ref)})
+                self._send_json({"overview": get_market_overview(refresh=ref, top_n=10)})
+            elif parsed.path == "/api/market/boards/history":
+                self._send_json({"tracking": evaluate_board_forecasts()})
             elif parsed.path == "/api/steamdt/config":
                 self._send_json({"ok": True, "steamdt": get_steamdt_key_status()})
             elif parsed.path == "/api/market/buy-ranking":

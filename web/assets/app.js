@@ -3528,6 +3528,7 @@ async function applySystemUpdate() {
 
 let _mktOverviewData = null;
 let _mktMoverTab = "gainers";
+let _mktBoardMode = "real";
 
 function renderMarketOverview() {
   const ov = _mktOverviewData;
@@ -3575,14 +3576,66 @@ function renderMarketOverview() {
 
   const mHost = byId("mktMoversList");
   if (mHost) {
-    const rows = (_mktMoverTab === "losers" ? ov.top_losers : ov.top_gainers) || [];
-    mHost.innerHTML = rows.slice(0, 6).map((m) => {
-      const up = Number(m.ret_1d) >= 0;
+    const boardsObj = ov.boards || null;
+    const isPred = _mktBoardMode === "forecast_7d";
+    const bucket = boardsObj ? (isPred ? boardsObj.forecast_7d : boardsObj.real) : null;
+    const fallbackRows = _mktMoverTab === "losers" ? ov.top_losers : ov.top_gainers;
+    const rows = (bucket && bucket[_mktMoverTab]) ? bucket[_mktMoverTab] : (fallbackRows || []);
+
+    const track = ov.boards_tracking || null;
+    const trackEl = byId("mktBoardsTrackMeta");
+    if (trackEl) {
+      const hitObj = track?.hit_at_10?.[_mktMoverTab];
+      const hitTxt = hitObj && hitObj.hit_at_10 != null ? ` · Hit@10 ${percent(hitObj.hit_at_10, 0)}` : "";
+      if (isPred && boardsObj?.target_date_7d) {
+        trackEl.textContent = `目标日 ${boardsObj.target_date_7d} · 已归档 ${track?.archived_days ?? 0} 天${hitTxt}`;
+      } else {
+        trackEl.textContent = `已归档 ${track?.archived_days ?? 0} 天 · 到期配对 ${track?.matured_pairs ?? 0} 组${hitTxt}`;
+      }
+    }
+    const noteEl = byId("mktBoardsNote");
+    if (noteEl && boardsObj?.honest_note) {
+      noteEl.textContent = isPred
+        ? `未来 7 天预测由本地因果岭回归（${boardsObj.model || "ridge"}，仅用到期样本）生成；每日自动归档至 data/market_boards_history.jsonl（保留 ${track?.retention_days ?? 90} 天），满 7 天后自动核算 Hit@10 供模型训练。`
+        : `${boardsObj.honest_note} 每日自动归档至 data/market_boards_history.jsonl（保留 ${track?.retention_days ?? 90} 天）。`;
+    }
+
+    const fmtMetric = (m) => {
+      if (isPred) {
+        if (_mktMoverTab === "gainers" || _mktMoverTab === "losers") {
+          const v = Number(m.pred_ret_7d || 0);
+          return `<span class="mkt-mover-px">${money(m.price)}→${money(m.pred_price_7d)}</span><span class="mkt-mover-prob">P=${Math.round(Number(m.p_up || 0.5) * 100)}%</span><span class="mkt-mover-ret ${v >= 0 ? "is-up" : "is-down"}">${signedPercent(v)}</span>`;
+        }
+        if (_mktMoverTab === "turnover") {
+          return `<span class="mkt-mover-px">${money(m.pred_price_7d)}</span><span class="mkt-mover-ret is-up">活度 ${money(m.pred_turnover_7d)}</span>`;
+        }
+        if (_mktMoverTab === "heat") {
+          return `<span class="mkt-mover-px">${fixed(m.heat, 1)}→</span><span class="mkt-mover-ret is-up">${fixed(m.pred_heat_7d, 1)}</span>`;
+        }
+        const d = Number(m.pred_heat_delta_7d || 0);
+        return `<span class="mkt-mover-px">${fixed(m.heat, 1)}→${fixed(m.pred_heat_7d, 1)}</span><span class="mkt-mover-ret ${d >= 0 ? "is-up" : "is-down"}">${d >= 0 ? "+" : ""}${fixed(d, 1)}</span>`;
+      }
+      if (_mktMoverTab === "gainers" || _mktMoverTab === "losers") {
+        const up = Number(m.ret_1d || 0) >= 0;
+        return `<span class="mkt-mover-px">${money(m.price)}</span><span class="mkt-mover-ret ${up ? "is-up" : "is-down"}">${signedPercent(m.ret_1d)}</span>`;
+      }
+      if (_mktMoverTab === "turnover") {
+        return `<span class="mkt-mover-px">${fixed(m.active_hours, 0)}h/日</span><span class="mkt-mover-ret is-up">活度 ${money(m.turnover_proxy)}</span>`;
+      }
+      if (_mktMoverTab === "heat") {
+        return `<span class="mkt-mover-px">${money(m.price)}</span><span class="mkt-mover-ret is-up">热度 ${fixed(m.heat, 1)}</span>`;
+      }
+      const d = Number(m.heat_delta || 0);
+      return `<span class="mkt-mover-px">热度 ${fixed(m.heat, 1)}</span><span class="mkt-mover-ret ${d >= 0 ? "is-up" : "is-down"}">${d >= 0 ? "+" : ""}${fixed(d, 1)}</span>`;
+    };
+
+    mHost.innerHTML = rows.slice(0, 10).map((m, idx) => {
+      const rk = Number(m.rank || idx + 1);
       return `<div class="mkt-mover-row" data-ov-item="${escapeHtml(m.item_id)}" title="${escapeHtml(m.item_id)} · ${money(m.price)}">
-        <span class="mkt-mover-name">${escapeHtml(itemName(m.item_id))}</span>
-        <span class="mkt-mover-ret ${up ? "is-up" : "is-down"}">${signedPercent(m.ret_1d)}</span>
+        <span class="mkt-mover-left"><span class="mkt-mover-rank ${rk <= 3 ? "is-top3" : ""}">#${rk}</span><span class="mkt-mover-name">${escapeHtml(itemName(m.item_id))}</span></span>
+        <span class="mkt-mover-right">${fmtMetric(m)}</span>
       </div>`;
-    }).join("");
+    }).join("") || `<div class="card-sub">暂无榜单数据</div>`;
     mHost.querySelectorAll("[data-ov-item]").forEach((el) => {
       el.addEventListener("click", () => jumpToItem(el.dataset.ovItem));
     });
@@ -3595,9 +3648,15 @@ async function loadMarketOverview(refresh = false) {
     if (res?.overview) {
       _mktOverviewData = res.overview;
       const nm = {};
-      [...(res.overview.top_gainers || []), ...(res.overview.top_losers || [])].forEach((m) => {
+      const collect = (arr) => (arr || []).forEach((m) => {
         if (m.item_id && m.display_name) nm[m.item_id] = m.display_name;
       });
+      collect(res.overview.top_gainers);
+      collect(res.overview.top_losers);
+      if (res.overview.boards) {
+        Object.values(res.overview.boards.real || {}).forEach(collect);
+        Object.values(res.overview.boards.forecast_7d || {}).forEach(collect);
+      }
       registerZhNames(nm);
       renderMarketOverview();
     }
@@ -3724,6 +3783,13 @@ async function init() {
     btn.addEventListener("click", () => {
       _mktMoverTab = btn.dataset.moverTab || "gainers";
       document.querySelectorAll("[data-mover-tab]").forEach((b) => b.classList.toggle("is-active", b === btn));
+      renderMarketOverview();
+    });
+  });
+  document.querySelectorAll("[data-board-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      _mktBoardMode = btn.dataset.boardMode || "real";
+      document.querySelectorAll("[data-board-mode]").forEach((b) => b.classList.toggle("is-active", b === btn));
       renderMarketOverview();
     });
   });

@@ -16,6 +16,7 @@ from typing import Any
 
 from .ai_autopilot import item_category
 from .config import DATA_DIR
+from .market_boards import archive_market_boards_snapshot, compute_all_boards
 from .real_data import get_chinese_name_map, load_real_kline_dataset
 from .steamdt_openapi import _request_json, openapi_configured
 
@@ -121,8 +122,8 @@ def fetch_broad_market_index(*, refresh: bool = False) -> dict[str, Any] | None:
     return None
 
 
-def get_market_overview(*, refresh: bool = False, top_n: int = 8) -> dict[str, Any]:
-    """返回完整市场大盘概览：官方实时大盘指数 + 本地真实池板块轮动 + 真实涨/跌幅榜。"""
+def get_market_overview(*, refresh: bool = False, top_n: int = 10) -> dict[str, Any]:
+    """返回完整市场大盘概览：官方实时大盘指数 + 本地真实池板块轮动 + 五大真实/预测 Top 10 榜单。"""
     global _OVERVIEW_MEM
     now = time.monotonic()
     with _CACHE_LOCK:
@@ -135,7 +136,6 @@ def get_market_overview(*, refresh: bool = False, top_n: int = 8) -> dict[str, A
 
     sector_1d: dict[str, list[float]] = {}
     sector_7d: dict[str, list[float]] = {}
-    movers: list[dict[str, Any]] = []
     latest_date = ""
 
     for iid, recs in grouped.items():
@@ -153,19 +153,6 @@ def get_market_overview(*, refresh: bool = False, top_n: int = 8) -> dict[str, A
         cat = item_category(iid)
         sector_1d.setdefault(cat, []).append(r1)
         sector_7d.setdefault(cat, []).append(r7)
-        movers.append(
-            {
-                "item_id": iid,
-                "display_name": zh_map.get(iid, iid),
-                "category": cat,
-                "category_label": SECTOR_LABELS.get(cat, cat),
-                "price": round(p_now, 2),
-                "prev_price": round(p_prev, 2),
-                "ret_1d": round(r1, 4),
-                "ret_7d": round(r7, 4),
-                "date": d_iso,
-            }
-        )
 
     sectors: list[dict[str, Any]] = []
     for cat in ("gun", "glove", "knife", "case", "other"):
@@ -185,16 +172,18 @@ def get_market_overview(*, refresh: bool = False, top_n: int = 8) -> dict[str, A
         )
     sectors.sort(key=lambda s: s["avg_ret_1d"], reverse=True)
 
-    gainers = sorted(movers, key=lambda m: m["ret_1d"], reverse=True)[:top_n]
-    losers = sorted(movers, key=lambda m: m["ret_1d"])[:top_n]
+    boards = compute_all_boards(grouped, zh_map, top_n=top_n, horizon=7)
+    boards_tracking = archive_market_boards_snapshot(boards)
 
     payload: dict[str, Any] = {
         "index": idx,
-        "pool_size": len(movers),
-        "latest_date": latest_date,
+        "pool_size": boards.get("pool_size", 0),
+        "latest_date": boards.get("latest_date", latest_date),
         "sectors": sectors,
-        "top_gainers": gainers,
-        "top_losers": losers,
+        "top_gainers": boards["real"].get("gainers", []),
+        "top_losers": boards["real"].get("losers", []),
+        "boards": boards,
+        "boards_tracking": boards_tracking,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
     with _CACHE_LOCK:

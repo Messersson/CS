@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.9.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.10.0" />
   </head>
   <body>
     <!-- 顶部全局命令栏（替代占空间的侧栏） -->
@@ -117,15 +117,26 @@
             <div id="mktSectorList" class="mkt-sector-list"></div>
           </div>
 
-          <div class="mkt-movers-card">
-            <div class="mkt-idx-head">
-              <span>真实涨跌幅榜（点击跳总览）</span>
-              <div class="mkt-mover-tabs">
-                <button type="button" class="mkt-tab is-active" data-mover-tab="gainers">涨幅榜</button>
-                <button type="button" class="mkt-tab" data-mover-tab="losers">跌幅榜</button>
+          <div class="mkt-movers-card mkt-boards-card">
+            <div class="mkt-boards-head">
+              <div class="mkt-boards-title">
+                <span>五大榜单 Top 10</span>
+                <div class="seg-toggle seg-toggle-sm" role="tablist" aria-label="榜单口径">
+                  <button type="button" class="seg-btn is-active" data-board-mode="real">真实当前</button>
+                  <button type="button" class="seg-btn" data-board-mode="forecast_7d">预测未来 7 天</button>
+                </div>
+                <span class="card-sub" id="mktBoardsTrackMeta">归档留存中...</span>
+              </div>
+              <div class="mkt-mover-tabs" id="mktBoardTabs">
+                <button type="button" class="mkt-tab is-active" data-mover-tab="gainers">在售价涨幅榜</button>
+                <button type="button" class="mkt-tab" data-mover-tab="losers">在售价跌幅榜</button>
+                <button type="button" class="mkt-tab" data-mover-tab="turnover">成交榜</button>
+                <button type="button" class="mkt-tab" data-mover-tab="heat">热度榜</button>
+                <button type="button" class="mkt-tab" data-mover-tab="heat_rising">热度上升榜</button>
               </div>
             </div>
-            <div id="mktMoversList" class="mkt-movers-list"></div>
+            <div id="mktMoversList" class="mkt-movers-list mkt-boards-grid"></div>
+            <div class="mkt-boards-note" id="mktBoardsNote">涨幅/跌幅为 SteamDT 真实价格变化；成交/热度/热度上升为基于小时线活跃小时、日内波动与承接的本地代理指标；每日自动归档供 T+7 命中率评估与模型训练。</div>
           </div>
         </div>
 
@@ -1223,6 +1234,6 @@
       </div>
     </div>
 
-    <script src="/assets/app.js?v=1.9.0"></script>
+    <script src="/assets/app.js?v=1.10.0"></script>
   </body>
 </html>

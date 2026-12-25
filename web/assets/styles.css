@@ -2122,9 +2122,97 @@ tbody tr:hover td {
 
 .mkt-overview-strip {
   display: grid;
-  grid-template-columns: minmax(260px, 1.05fr) minmax(260px, 1.15fr) minmax(280px, 1.25fr);
+  grid-template-columns: minmax(280px, 1fr) minmax(360px, 1.35fr);
   gap: 12px;
   margin-bottom: 12px;
+}
+
+.mkt-boards-card {
+  grid-column: 1 / -1;
+}
+
+.mkt-boards-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mkt-boards-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.seg-toggle-sm .seg-btn {
+  padding: 2px 9px;
+  font-size: 11px;
+  height: 24px;
+}
+
+.mkt-boards-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 16px;
+}
+
+@media (max-width: 900px) {
+  .mkt-boards-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.mkt-mover-rank {
+  display: inline-block;
+  width: 22px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.mkt-mover-rank.is-top3 {
+  color: #f59e0b;
+  font-weight: 700;
+}
+
+.mkt-mover-left {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+  gap: 4px;
+}
+
+.mkt-mover-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.mkt-mover-px {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.mkt-mover-prob {
+  color: #60a5fa;
+  font-size: 10.5px;
+}
+
+.mkt-boards-note {
+  font-size: 11px;
+  color: var(--muted);
+  border-top: 1px dashed var(--line);
+  padding-top: 6px;
 }
 
 @media (max-width: 1120px) {
