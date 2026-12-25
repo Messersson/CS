@@ -1,0 +1,588 @@
+"""买入候选排行榜。
+
+为什么不能直接拿 `expected_return` 排序：
+
+`MarketFlowRow.expected_return` 是**毛收益**，而饰品交易的往返成本
+（平台手续费 2.5% + 两次半价差 1.6% + 两次滑点 0.8%）合计 4.9%。
+一个 +1.86% 的毛收益，扣完成本其实是 −3.04%。
+按毛收益排名，等于系统性地把最容易亏钱的标的推到榜首。
+
+所以这里的排序基准是**扣成本后的净收益**，并设一道硬门槛：
+净收益不过关的标的，无论其他因子多好看，都不许自称「值得买入」。
+
+诚实一点讲：绝大多数时间，全市场扫下来没有几个标的能过这道线。
+这不是算法不行，而是 4.9% 的成本对日频预测来说太高了。
+把这个事实明确报出来，比给一个漂亮但会亏钱的榜单有用得多。
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+import math
+import statistics
+from pathlib import Path
+
+from .config import DEFAULT_DATA_FILE
+from .costs import DEFAULT_COST_MODEL, CostModel
+from .market_report import MarketFlowRow, build_market_flow_report
+from .risk import (
+    DEFAULT_MAX_POSITION,
+    DEFAULT_RISK_BUDGET,
+    ewma_volatility,
+    horizon_volatility,
+    prob_clear_cost,
+    risk_level,
+    suggested_position,
+)
+
+#: 「值得买入」要求净收益达到这个水平。低于它只能算「试仓」或「观察」。
+#: 取 2% 是因为净收益 2% 以下时，一次滑点扩大或成交延迟就能吃光利润。
+BUY_NET_THRESHOLD = 0.02
+
+#: 「接近成本线」的下限：净收益在此之上但仍不足 2%，值得盯但不值得下手。
+WATCH_NET_THRESHOLD = 0.0
+
+
+def _clamp(value: float, lower: float, upper: float) -> float:
+    return max(lower, min(upper, value))
+
+
+@dataclass(frozen=True)
+class BuyCandidate:
+    """一个买入候选。所有收益字段都已扣除往返成本。"""
+
+    rank: int
+    item_id: str
+    weapon: str
+    finish: str
+    wear: str
+    rarity: str
+    latest_price: float
+    #: 毛收益（模型原始预测，未扣成本）。保留它是为了让用户看清成本吃掉了多少。
+    gross_return: float
+    #: 净收益 = 毛收益 − 往返成本。这是唯一有决策意义的数字。
+    net_return: float
+    cost_rate: float
+    #: 0~100 的综合买入分。净收益权重最高，其次是吸筹与流动性，风险做扣减。
+    buy_score: float
+    verdict: str
+    accumulation_score: float
+    liquidity_score: float
+    risk_score: float
+    phase: str
+    #: 预测的 H 天收益标准差（EWMA 日波动 × sqrt(H)）
+    horizon_vol: float
+    #: 零漂移假设下收益超过成本的概率，即「靠运气覆盖成本」的上界
+    prob_clear_cost: float
+    #: 覆盖成本需要多少个标准差
+    required_sigma: float
+    #: 按波动率目标给出的建议仓位（占总资金比例）
+    suggested_position: float
+    #: 风险分档：低 / 中 / 高
+    risk_level: str
+    #: 支持买入的理由（正面证据）
+    reasons: list[str]
+    #: 反对买入的理由（风险与成本）
+    warnings: list[str]
+
+    def to_json(self) -> dict[str, object]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class BuyRanking:
+    item_count: int
+    generated_from: str
+    cost_rate: float
+    net_threshold: float
+    #: 通过成本门槛的标的数（净收益 > 0）
+    profitable_count: int
+    #: 达到「值得买入」门槛的标的数
+    qualified_count: int
+    summary: str
+    best_net_return: float
+    #: 风险汇总：中位波动、中位覆盖成本概率、中位建议仓位
+    risk_summary: dict[str, object]
+    candidates: list[BuyCandidate]
+
+    def to_json(self) -> dict[str, object]:
+        return asdict(self)
+
+
+def _net_score(net_return: float) -> float:
+    """把净收益映射到 0~100。
+
+    [-5%, +5%] 线性映射：净收益 −5% 得 0 分，+5% 得 100 分。
+    用固定区间而不是按当期最大最小值归一化——
+    否则在整体全亏的日子里，最不亏的那个也会得 100 分，属于自欺。
+    """
+    return _clamp((net_return + 0.05) / 0.10, 0.0, 1.0) * 100.0
+
+
+def _judge(net_return: float) -> str:
+    """按净收益给结论。这是硬门槛，不接受其他因子推翻。"""
+    if net_return >= BUY_NET_THRESHOLD:
+        return "值得买入"
+    if net_return >= WATCH_NET_THRESHOLD:
+        return "可小额试仓"
+    if net_return >= -0.015:
+        return "接近成本线"
+    return "不满足成本门槛"
+
+
+def _build_candidate(
+    row: MarketFlowRow,
+    cost_model: CostModel,
+    days: int,
+    daily_vol: float,
+) -> BuyCandidate:
+    cost_rate = cost_model.breakeven_move(days)
+    net_return = cost_model.net_return(row.expected_return, days)
+
+    # --- 风险画像：方向猜不准，但波动率可预测（见 risk.py 模块说明） ---
+    horizon_vol = horizon_volatility(daily_vol, days)
+    prob = prob_clear_cost(horizon_vol, cost_rate)
+    sigma_needed = cost_rate / horizon_vol if horizon_vol > 0 else 999.0
+    position = suggested_position(horizon_vol, DEFAULT_RISK_BUDGET, DEFAULT_MAX_POSITION)
+    level = risk_level(horizon_vol)
+
+    buy_score = _clamp(
+        _net_score(net_return) * 0.40
+        + row.accumulation_score * 0.25
+        + row.liquidity_score * 0.15
+        + (100.0 - row.risk_score) * 0.20,
+        0.0,
+        100.0,
+    )
+
+    reasons: list[str] = []
+    warnings: list[str] = []
+
+    # --- 正面证据 ---
+    if net_return > 0:
+        reasons.append(f"扣完成本仍有 {net_return * 100:+.2f}% 净收益")
+    if row.accumulation_score >= 70:
+        reasons.append(f"吸筹强度 {row.accumulation_score:.0f}，主力资金迹象明显")
+    if row.supply_change_30d < -0.02:
+        reasons.append(f"公开供给收缩 {abs(row.supply_change_30d) * 100:.1f}%")
+    if row.volume_expansion_7d_60d >= 1.5:
+        reasons.append(f"成交量放大至安静期的 {row.volume_expansion_7d_60d:.2f} 倍")
+    if row.liquidity_score >= 65:
+        reasons.append(f"流动性 {row.liquidity_score:.0f}，进出场不易被卡")
+    if row.phase in {"资金流入", "吸筹增强"}:
+        reasons.append(f"主力阶段为「{row.phase}」")
+    if sigma_needed <= 1.0 and horizon_vol > 0:
+        reasons.append(
+            f"波动 {horizon_vol * 100:.1f}%，成本只需 {sigma_needed:.1f} 个标准差即可覆盖"
+        )
+
+    # --- 反面证据 ---
+    if net_return < 0:
+        warnings.append(
+            f"毛收益 {row.expected_return * 100:+.2f}% 不足以覆盖 {cost_rate * 100:.2f}% 往返成本"
+        )
+    # 成本相对波动过重：低波动标的反而更危险，因为成本是固定的
+    if sigma_needed > 3:
+        warnings.append(
+            f"覆盖成本需 {sigma_needed:.1f} 个标准差，靠波动几乎不可能"
+        )
+    if row.risk_score >= 60:
+        warnings.append(f"风险分 {row.risk_score:.0f} 偏高")
+    if row.liquidity_score < 40:
+        warnings.append(f"流动性仅 {row.liquidity_score:.0f}，挂单可能数日不成交")
+    if horizon_vol >= 0.08:
+        warnings.append(f"{days} 天波动 {horizon_vol * 100:.1f}%，价格摆动大")
+    if row.phase in {"高位换手", "资金流出"}:
+        warnings.append(f"主力阶段为「{row.phase}」，不宜追入")
+    if row.momentum_30d > 0.15:
+        warnings.append(f"30 日已涨 {row.momentum_30d * 100:.1f}%，追高风险上升")
+
+    if not reasons:
+        reasons.append("量价结构中性，暂无突出优势")
+
+    return BuyCandidate(
+        rank=0,  # 排序后回填
+        item_id=row.item_id,
+        weapon=row.weapon,
+        finish=row.finish,
+        wear=row.wear,
+        rarity=row.rarity,
+        latest_price=row.latest_price,
+        gross_return=round(row.expected_return, 4),
+        net_return=round(net_return, 4),
+        cost_rate=round(cost_rate, 4),
+        buy_score=round(buy_score, 2),
+        verdict=_judge(net_return),
+        accumulation_score=row.accumulation_score,
+        liquidity_score=row.liquidity_score,
+        risk_score=row.risk_score,
+        phase=row.phase,
+        horizon_vol=round(horizon_vol, 4),
+        prob_clear_cost=round(prob, 4),
+        required_sigma=round(sigma_needed, 3) if horizon_vol > 0 else 999.0,
+        suggested_position=round(position, 4),
+        risk_level=level,
+        reasons=reasons[:4],
+        warnings=warnings[:4],
+    )
+
+
+def _summary(
+    total: int,
+    profitable: int,
+    qualified: int,
+    best_net: float,
+    cost_rate: float,
+) -> str:
+    if total == 0:
+        return "没有足够的标的数据，无法生成买入排行。"
+    if qualified > 0:
+        return (
+            f"全市场 {total} 个标的中，{profitable} 个扣完成本仍有正收益，"
+            f"{qualified} 个达到 {BUY_NET_THRESHOLD * 100:.0f}% 的净收益门槛。"
+            f"最高净收益 {best_net * 100:+.2f}%。"
+        )
+    if profitable > 0:
+        return (
+            f"全市场 {total} 个标的中仅 {profitable} 个扣完成本仍有正收益，"
+            f"但最高净收益只有 {best_net * 100:+.2f}%，"
+            f"未达到 {BUY_NET_THRESHOLD * 100:.0f}% 门槛。当前不建议买入。"
+        )
+    return (
+        f"全市场 {total} 个标的扣除 {cost_rate * 100:.2f}% 往返成本后全部为负，"
+        f"最高也仅 {best_net * 100:+.2f}%。当前没有值得买入的标的。"
+    )
+
+
+def _horizon_verdict(rows: list[dict[str, object]]) -> str:
+    """给整张周期对比表下一句结论。
+
+    这里要回答一个容易被混淆的问题：长周期达标标的变多，
+    究竟是因为「选得准」，还是因为「市场在涨」？
+
+    判据不能只看 ``profitable_ratio``。实测数据出现过这种情况：
+    90 天有 42.6% 标的达标，但全市场等权平均净收益仍为 −1.09%。
+    这说明达标者集中在右尾——少数暴涨标的把占比拉上去了，
+    而典型标的（中位数）依然亏钱。这种「达标率高」不构成选品能力证据，
+    只说明分布够肥，且你未必买得到那几只。
+
+    所以这里同时看三个数：达标占比、市场均值、市场中位数。
+    """
+    if not rows:
+        return "没有足够的历史数据可用于周期对比。"
+
+    # 找出第一个「市场平均净收益 > 0」的周期：在这之后，普涨已能覆盖成本
+    drift_starts = next(
+        (int(r["horizon"]) for r in rows if r.get("market_above_cost")),
+        None,
+    )
+    qualified_rows = [r for r in rows if int(r["qualified_count"]) > 0]
+
+    if not qualified_rows:
+        return (
+            "所有周期的达标标的数都是 0。在当前 4.90% 往返成本下，"
+            "无论拿多久都找不到值得买入的标的——延长持有期并不能解决问题。"
+        )
+
+    # 以达标数最多的周期作为讨论对象
+    best_row = max(rows, key=lambda r: int(r["qualified_count"]))
+    horizon = int(best_row["horizon"])
+    qualified = int(best_row["qualified_count"])
+    ratio = float(best_row["profitable_ratio"])
+    market_mean = float(best_row["market_mean_net"])
+    market_median = float(best_row["market_median_net"])
+
+    # 情形一：市场整体已经赚钱 → 「达标」不能归因于选品
+    if drift_starts is not None and drift_starts <= horizon:
+        return (
+            f"{horizon} 天有 {qualified} 个标的达标（占总样本 {ratio * 100:.1f}%），"
+            f"但全市场等权平均净收益已达 {market_mean * 100:+.2f}%，"
+            f"闭眼买全市场就能越过成本线。这批「达标」主要反映市场漂移，"
+            f"不构成选品能力的证据。"
+        )
+
+    # 情形二：市场均值仍为负，但中位数明显低于均值 → 达标靠右尾，不可靠
+    if market_median < 0 <= market_mean or (market_mean > market_median + 0.02):
+        return (
+            f"{horizon} 天虽有 {qualified} 个标的达标，但全市场平均净收益 "
+            f"{market_mean * 100:+.2f}%、中位数 {market_median * 100:+.2f}%——"
+            f"典型标的仍在亏钱，达标者集中在少数暴涨标的上。"
+            f"这是肥尾分布，不是选品能力：占比看着漂亮，实际靠运气撞中右尾。"
+        )
+
+    # 情形三：均值与中位数都为负且接近 → 达标纯属个别例外，不足以支撑结论
+    if market_mean < 0:
+        return (
+            f"{horizon} 天有 {qualified} 个标的达标，但全市场平均净收益 "
+            f"{market_mean * 100:+.2f}%、中位数 {market_median * 100:+.2f}%，"
+            f"整体仍是负收益环境。达标的 {qualified} 个属于个别例外，"
+            f"样本外能否重现无法保证，不宜按此制定买入计划。"
+        )
+
+    return (
+        f"{horizon} 天有 {qualified} 个标的达标（占比 {ratio * 100:.1f}%），"
+        f"市场平均净收益 {market_mean * 100:+.2f}%、中位数 {market_median * 100:+.2f}%，"
+        f"收益分布相对健康，这批标的具备一定的选品价值。"
+    )
+
+
+def build_horizon_comparison(
+    data_file: Path | str = DEFAULT_DATA_FILE,
+    *,
+    horizons: tuple[int, ...] = (7, 14, 30, 60, 90),
+    limit: int = 10,
+    cost_model: CostModel = DEFAULT_COST_MODEL,
+) -> dict[str, object]:
+    """对比不同持有周期下「扣除成本后仍能赚钱的标的比例」。
+
+    这个功能要回答的是：**换个持有周期，是否就有更多可买标的？**
+
+    有一件事必须先纠正，否则整张表会误导人：
+
+    **成本不随持有期摊薄。** 手续费与买卖价差是按下单次数收的，
+    拿 7 天还是 90 天都是 4.90%。`CostModel.holding_cost` 只在
+    `capital_rate_annual > 0` 时非零，默认是 0。所以「拉长持有期来摊薄成本」
+    这个说法是错的 —— 交易成本摊不薄，只有资金占用成本会随时间变化。
+
+    那么长周期为什么可能有更多标的达标？因为**价格本身有漂移**，
+    持有越久，累积的期望涨幅越大，越容易越过同一条成本线。
+    但这有三重代价：时间敞口、波动放大、以及漂移假设可能失效。
+
+    因此这里**不做任何外推**。`MarketFlowRow.expected_return` 是建立在
+    7/30 日动量上的 14 天尺度估计，把它乘或几何放大到 90 天，
+    实测会得到 +522% / +39% 这种荒谬数字。真正有依据的做法是：
+    用**历史数据实测**每个标的在 H 天持有期上的真实收益分布，
+    再问「这些真实收益里有多少能覆盖 4.90% 成本」。
+    这样得到的数字有实际发生过的价格支撑，不是模型的一厢情愿。
+
+    但这还不够。还有第二层陷阱：
+
+    **在一个整体上涨的市场里，"达标标的占比高"不等于"选品能力强"。**
+    本项目样例数据的 23 个模板 drift 全为正（日均 0.034%~0.072%，
+    折年化约 +18%），所以 90 天平均涨幅本身就很高。此时随便买都能过成本线，
+    榜单上「42.6% 达标」只是漂移的反映，扣掉漂移后可能一个都不剩。
+
+    因此每个周期都额外计算两条基准：
+
+    * ``market_mean_net`` —— 全市场等权平均净收益。这是「闭眼买全市场」的成绩，
+      也是任何选品策略必须打败的及格线。
+    * ``excess_count`` / ``excess_ratio`` —— 净收益**超过市场平均**的标的数与占比。
+      这才是选品能力的度量。如果它接近 50%，说明榜单只是在随机排序。
+
+    如果 ``market_mean_net`` 本身已经远高于 0，那这个周期的「达标」结论
+    应当读作「市场在涨」而非「我选得准」。
+    """
+    from .data import group_by_item, load_market_data
+
+    grouped = group_by_item(load_market_data(data_file))
+    series: dict[str, list[float]] = {}
+    for item_id, records in grouped.items():
+        if len(records) < max(horizons) + 5:
+            # 历史长度不够覆盖最长持有期，直接剔除，
+            # 否则长周期只能用极少数样本，统计没有意义
+            continue
+        series[item_id] = [r.price for r in sorted(records, key=lambda x: x.date)]
+
+    rows: list[dict[str, object]] = []
+    for horizon in horizons:
+        cost_rate = cost_model.breakeven_move(horizon)
+        # 每个标的：所有可用的 H 天重叠窗口收益的均值
+        per_item: list[tuple[str, float, float]] = []
+        for item_id, prices in series.items():
+            if len(prices) <= horizon:
+                continue
+            rets = [
+                (prices[i + horizon] - prices[i]) / prices[i]
+                for i in range(len(prices) - horizon)
+                if prices[i]
+            ]
+            if not rets:
+                continue
+            mean_ret = sum(rets) / len(rets)
+            per_item.append((item_id, mean_ret, mean_ret - cost_rate))
+
+        profitable = [r for r in per_item if r[2] > 0]
+        qualified = [r for r in per_item if r[2] >= BUY_NET_THRESHOLD]
+        best = max((r[2] for r in per_item), default=0.0)
+        worst = min((r[2] for r in per_item), default=0.0)
+
+        # --- 市场基准：闭眼等权买全市场的成绩 ---
+        # 这是选品策略的及格线。做不到就是没跑赢市场，不如买指数。
+        market_mean_gross = (
+            sum(r[1] for r in per_item) / len(per_item) if per_item else 0.0
+        )
+        market_mean_net = market_mean_gross - cost_rate
+        # 中位数比均值更能说明「典型标的」的真实处境。
+        # 均值远高于中位数 = 少数暴涨标的把平均数拉起来了（右偏/彩票分布），
+        # 这种市场里「达标率高」不代表性，只代表尾部够肥。
+        market_median_net = (
+            statistics.median([r[2] for r in per_item]) if per_item else 0.0
+        )
+        excess = [r for r in per_item if r[2] > market_mean_net]
+        # 市场本身是否已经越过成本线？若是，「达标」结论不能算选品能力。
+        market_above_cost = market_mean_net > 0
+        # 均值与中位数的落差：>0 且越大，说明收益靠少数标的拉动（使用展示值保证严格自洽）
+        right_skew = round(market_mean_net, 4) - round(market_median_net, 4)
+
+        top = sorted(per_item, key=lambda r: r[2], reverse=True)[:limit]
+        rows.append(
+            {
+                "horizon": horizon,
+                "cost_rate": round(cost_rate, 4),
+                "sample_items": len(per_item),
+                "profitable_count": len(profitable),
+                "qualified_count": len(qualified),
+                "profitable_ratio": round(len(profitable) / max(len(per_item), 1), 4),
+                "best_net_return": round(best, 4),
+                "worst_net_return": round(worst, 4),
+                #: 全市场等权平均毛收益（未扣成本）
+                "market_mean_gross": round(market_mean_gross, 4),
+                #: 全市场等权平均净收益。>0 说明「闭眼买」都能赚。
+                "market_mean_net": round(market_mean_net, 4),
+                #: 全市场中位数净收益。更能代表「随便挑一个」的典型结果。
+                "market_median_net": round(market_median_net, 4),
+                #: 均值 − 中位数。显著为正说明收益靠少数标的拉动（右偏分布）。
+                "right_skew": round(right_skew, 4),
+                #: 市场平均净收益是否已越过成本线（决定「达标」能否归因于选品）
+                "market_above_cost": market_above_cost,
+                #: 净收益跑赢市场平均的标的数与占比（选品能力的真实度量）
+                "excess_count": len(excess),
+                "excess_ratio": round(len(excess) / max(len(per_item), 1), 4),
+                "top": [
+                    {
+                        "item_id": item_id,
+                        "gross_return": round(gross, 4),
+                        "net_return": round(net, 4),
+                        "verdict": _judge(net),
+                    }
+                    for item_id, gross, net in top
+                ],
+            }
+        )
+
+    return {
+        "item_count": len(series),
+        "generated_from": str(Path(data_file)),
+        "net_threshold": BUY_NET_THRESHOLD,
+        "cost_is_fixed": True,
+        "basis": "historical",
+        "horizons": rows,
+        "verdict": _horizon_verdict(rows),
+        "note": (
+            "往返成本固定 4.90%，不随持有期摊薄——手续费和价差按次计。"
+            "本表用历史数据实测各持有期的真实收益，未做任何外推。"
+            "长周期达标标的更多，来自价格漂移的累积，代价是更久的时间敞口与更大的波动。"
+        ),
+    }
+
+
+def _ewma_vols(data_file: Path | str) -> dict[str, float]:
+    """按标的计算 EWMA 日波动率。只读一次数据文件，供全部候选复用。"""
+    from .data import group_by_item, load_market_data
+
+    grouped = group_by_item(load_market_data(data_file))
+    vols: dict[str, float] = {}
+    for item_id, records in grouped.items():
+        ordered = sorted(records, key=lambda r: r.date)
+        vols[item_id] = ewma_volatility([r.price for r in ordered])
+    return vols
+
+
+def _risk_summary(candidates: list[BuyCandidate], horizon: int) -> dict[str, object]:
+    """汇总榜单的风险分布。
+
+    这里刻意不去算「平均能赚多少」——因为方向预测没有验证出优势，
+    算出来的期望收益只是模型的自我声明。能算清楚的是风险这一侧。
+    """
+    if not candidates:
+        return {"count": 0, "verdict": "没有可评估的标的。"}
+
+    probs = sorted(c.prob_clear_cost for c in candidates)
+    vols = sorted(c.horizon_vol for c in candidates)
+    positions = sorted(c.suggested_position for c in candidates)
+    mid = len(candidates) // 2
+
+    hopeless = sum(1 for c in candidates if c.prob_clear_cost < 0.30)
+    median_prob = probs[mid]
+    median_vol = vols[mid]
+
+    if median_prob < 0.30:
+        verdict = (
+            f"中位标的靠波动覆盖成本的概率仅 {median_prob * 100:.1f}%，"
+            f"{hopeless}/{len(candidates)} 个低于 30%。"
+            f"即使方向判断全对，成本也会吃掉大部分收益。"
+        )
+    elif median_prob < 0.42:
+        verdict = (
+            f"中位标的覆盖成本概率 {median_prob * 100:.1f}%，处于临界区间。"
+            f"只参与优势明确的标的，并按波动率缩减仓位。"
+        )
+    else:
+        verdict = (
+            f"中位标的覆盖成本概率 {median_prob * 100:.1f}%，成本相对波动不致命。"
+            f"但波动率本身不产生收益，仍需方向判断提供正期望。"
+        )
+
+    return {
+        "count": len(candidates),
+        "horizon": horizon,
+        "median_horizon_vol": round(median_vol, 4),
+        "median_prob_clear_cost": round(median_prob, 4),
+        "median_position": round(positions[mid], 4),
+        "hopeless_count": hopeless,
+        "risk_budget": DEFAULT_RISK_BUDGET,
+        "verdict": verdict,
+    }
+
+
+def build_buy_ranking(
+    data_file: Path | str = DEFAULT_DATA_FILE,
+    *,
+    limit: int = 30,
+    horizon: int = 14,
+    cost_model: CostModel = DEFAULT_COST_MODEL,
+) -> BuyRanking:
+    """生成买入候选排行。
+
+    与 `build_market_flow_report` 的关系：复用它的因子计算，但排序基准
+    换成「扣成本后的净收益」，并额外给出买入分与结论。
+    """
+    report = build_market_flow_report(data_file, limit=limit)
+
+    # 波动率必须用 EWMA 重算，而不是复用 row.volatility_30d：
+    # 后者是 30 日等权标准差，会把一次剧烈行情摊薄到整月里、反应偏慢。
+    # 而 risk.py 里那套「波动率可预测」的验证用的是 EWMA 口径，
+    # 两边口径不一致会导致界面数字和实验结论对不上。
+    daily_vols = _ewma_vols(data_file)
+
+    candidates = [
+        _build_candidate(row, cost_model, horizon, daily_vols.get(row.item_id, 0.0))
+        for row in report.rows
+    ]
+    # 排序必须以净收益为主键，buy_score 只做同分时的细分。
+    # 反过来（buy_score 优先）会排出「净收益 −2.12% 排在 −0.87% 之前」的顺序，
+    # 而界面标题写的是「按净收益排序」——名不副实，用户没法信任顺序。
+    # 买入分已经通过 _net_score 吸收了大半净收益信息，不必再抢排序权。
+    candidates.sort(key=lambda c: (c.net_return, c.buy_score), reverse=True)
+    # 回填排名（frozen dataclass 用 replace）
+    from dataclasses import replace
+
+    candidates = [replace(c, rank=index + 1) for index, c in enumerate(candidates)]
+
+    profitable = sum(1 for c in candidates if c.net_return > 0)
+    qualified = sum(1 for c in candidates if c.verdict == "值得买入")
+    best_net = max((c.net_return for c in candidates), default=0.0)
+    cost_rate = cost_model.breakeven_move(horizon)
+
+    return BuyRanking(
+        item_count=report.item_count,
+        generated_from=report.generated_from,
+        cost_rate=round(cost_rate, 4),
+        net_threshold=BUY_NET_THRESHOLD,
+        profitable_count=profitable,
+        qualified_count=qualified,
+        summary=_summary(report.item_count, profitable, qualified, best_net, cost_rate),
+        best_net_return=round(best_net, 4),
+        risk_summary=_risk_summary(candidates, horizon),
+        candidates=candidates[:limit],
+    )

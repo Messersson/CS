@@ -1,0 +1,42 @@
+# Secrets & API keys (NEVER commit)
+.env
+.env.*
+!.env.example
+data/steamdt_api_key.txt
+data/*_api_key*.txt
+*.pem
+*.key
+
+# Large SteamDT market caches & generated artifacts
+data/steamdt_base_items.json
+data/steamdt_base_probe.json
+data/steamdt_*.html
+data/sim_*.csv
+data/steamdt_kline/
+data/steamdt_hourly/
+data/steamdt_real_prices.csv
+data/paired_14d_dataset.json
+data/real_market_14d.jsonl
+data/forecast_ledger.jsonl
+data/steamdt_snapshots.jsonl
+data/ai_trade_journal*.jsonl
+data/ai_autopilot_account.json
+data/paper_account.json
+data/optimizer_history.jsonl
+data/model_state.json
+data/*.tmp
+
+# Python / OS / IDE / Logs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+logs/
+*.log
+*.bak
+.DS_Store
+Thumbs.db
+.workbuddy/
+.workbuddy-ai/
+external_projects/

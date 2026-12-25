@@ -1,0 +1,11 @@
+[project]
+name = "cs-skin-quant"
+version = "0.1.0"
+description = "CS skin trading quantitative forecasting system"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+

@@ -1,0 +1,720 @@
+from __future__ import annotations
+
+import argparse
+import json
+import mimetypes
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+
+from .auto_sync import get_sync_status, start_auto_sync_worker, trigger_sync_async
+from .config import DEFAULT_DATA_FILE, DEFAULT_HORIZON, ROOT_DIR, WEB_DIR
+from .costs import DEFAULT_COST_MODEL, CostModel, describe_cost_presets, get_cost_preset
+from .gpt_forecast import GPTForecastError, gpt_forecast_item
+from .data import group_by_item, load_market_data
+from .ai_autopilot import (
+    build_autopilot_snapshot,
+    load_autopilot_account,
+    mark_autopilot_live,
+    reset_autopilot_account,
+    run_autopilot_simulation,
+    step_autopilot_live,
+)
+from .market_report import build_market_flow_report
+from .auto_optimizer import (
+    backfill_ledger_from_records,
+    load_model_state,
+    load_optimizer_history,
+    run_optimization_cycle,
+)
+from .buy_ranking import build_buy_ranking, build_horizon_comparison
+from .direction_model import predict_direction_signal
+from .forecast_tracker import (
+    DEFAULT_RETENTION_DAYS,
+    list_comparisons,
+    retention_status,
+    summarize_tracking,
+    sync_two_week_retention,
+)
+from .paper_trading import (
+    account_snapshot,
+    load_account,
+    mark_to_market,
+    place_paper_order,
+    reset_account,
+)
+from .pipeline import available_items, forecast_item, model_catalog
+from .portfolio import portfolio_forecast, suggest_weights, suggest_weights_from_records
+from .real_data import (
+    get_chinese_name_map,
+    load_real_kline_dataset,
+    pull_real_item,
+    real_data_status,
+    search_full_catalog,
+)
+from .trade_journal import (
+    export_trade_journal_csv,
+    export_trade_journal_jsonl,
+    load_trade_journal,
+    trade_journal_stats,
+)
+from .risk import full_risk_report
+from .steamdt import fetch_snapshot, snapshot_to_json
+from .steamdt_openapi import SteamDTOpenAPIError
+from .strategy_backtest import run_strategy_backtest
+from .vnpy_bridge import build_vnpy_status, run_vnpy_market_report, run_vnpy_replay
+
+
+def _json_bytes(payload: object) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def _cost_model_from(params: dict[str, list[str]]) -> CostModel:
+    """允许前端/调用方通过 platform 预设或显式参数覆盖成本假设。"""
+    platform = params.get("platform", [""])[0].strip().lower()
+    base = get_cost_preset(platform) if platform else DEFAULT_COST_MODEL
+
+    def _read(name: str, default: float) -> float:
+        try:
+            return max(0.0, float(params.get(name, [default])[0]))
+        except (TypeError, ValueError):
+            return default
+
+    def _read_int(name: str, default: int) -> int:
+        try:
+            return max(0, int(params.get(name, [default])[0]))
+        except (TypeError, ValueError):
+            return default
+
+    return CostModel(
+        platform=base.platform,
+        fee_rate=_read("fee", base.fee_rate),
+        withdraw_fee_rate=_read("withdraw", base.withdraw_fee_rate),
+        half_spread=_read("spread", base.half_spread),
+        slippage=_read("slippage", base.slippage),
+        capital_rate_annual=_read("capital", base.capital_rate_annual),
+        trade_lock_days=_read_int("trade_lock_days", base.trade_lock_days),
+    )
+
+
+def _latest_real_quotes() -> tuple[dict[str, float], str]:
+    """服务器端真实行情最新收盘价（仅保留最新交易日有真实报价的标的）。
+
+    模拟实盘的一切成交与估值都必须由后端从这里取价，绝不接受前端传入的价格或日期。
+    """
+    grouped, _ = load_real_kline_dataset()
+    dated: list[tuple[str, str, float]] = []
+    for item_id, records in grouped.items():
+        if records and records[-1].price > 0:
+            dated.append((records[-1].date.isoformat(), item_id, float(records[-1].price)))
+    if not dated:
+        return {}, ""
+    latest = max(d for d, _, _ in dated)
+    quotes = {iid: px for d, iid, px in dated if d == latest}
+    return quotes, latest
+
+
+def _autopilot_cfg_from_body(body: dict[str, object]) -> dict[str, object]:
+    keys = (
+        "initial_capital",
+        "platform",
+        "fee_rate",
+        "withdraw_fee_rate",
+        "engine",
+        "horizon",
+        "lookback_days",
+        "rebalance_every",
+        "refit_every",
+        "max_positions",
+        "max_single_weight",
+        "cash_reserve",
+        "buy_threshold",
+        "stop_loss",
+        "take_profit",
+        "max_hold_days",
+        "max_drawdown_limit",
+        "sizing_mode",
+    )
+    out: dict[str, object] = {}
+    for k in keys:
+        if k in body and body[k] not in {None, ""}:
+            out[k] = body[k]
+    return out
+
+
+class QuantRequestHandler(BaseHTTPRequestHandler):
+    server_version = "CSSkinQuant/0.1"
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        try:
+            if parsed.path == "/api/health":
+                self._send_json({"ok": True, "service": "cs-skin-quant"})
+            elif parsed.path == "/api/items":
+                self._handle_items(parsed.query)
+            elif parsed.path == "/api/items/search":
+                params = parse_qs(parsed.query)
+                q = unquote(params.get("q", [""])[0]).strip()
+                lim = max(1, min(100, int(params.get("limit", [50])[0])))
+                self._send_json(search_full_catalog(q, limit=lim))
+            elif parsed.path == "/api/items/names":
+                self._handle_item_names(parsed.query)
+            elif parsed.path == "/api/models":
+                self._send_json({"models": model_catalog()})
+            elif parsed.path == "/api/steamdt":
+                self._handle_steamdt(parsed.query)
+            elif parsed.path == "/api/forecast":
+                self._handle_forecast(parsed.query)
+            elif parsed.path == "/api/costs":
+                self._handle_cost_estimate(parsed.query)
+            elif parsed.path == "/api/costs/presets":
+                self._send_json({"presets": describe_cost_presets()})
+            elif parsed.path == "/api/data/real-status":
+                self._send_json({"real_data": real_data_status()})
+            elif parsed.path == "/api/data/sync-status":
+                self._send_json({"sync": get_sync_status()})
+            elif parsed.path == "/api/risk/assessment":
+                self._handle_risk_assessment(parsed.query)
+            elif parsed.path == "/api/strategy/backtest":
+                self._handle_strategy_backtest(parsed.query)
+            elif parsed.path == "/api/paper/status":
+                self._handle_paper_status()
+            elif parsed.path == "/api/autopilot/account":
+                self._send_json({"autopilot": build_autopilot_snapshot(load_autopilot_account())})
+            elif parsed.path == "/api/autopilot/journal":
+                params = parse_qs(parsed.query)
+                action = params.get("action", [""])[0].strip() or None
+                mode = params.get("mode", [""])[0].strip() or None
+                item_q = unquote(params.get("item", [""])[0]).strip() or None
+                limit = max(1, min(500, int(params.get("limit", [120])[0])))
+                self._send_json(
+                    {
+                        "stats": trade_journal_stats(),
+                        "entries": load_trade_journal(action=action, account_mode=mode, item_id=item_q, limit=limit),
+                    }
+                )
+            elif parsed.path == "/api/autopilot/journal/export":
+                params = parse_qs(parsed.query)
+                fmt = params.get("format", ["csv"])[0].strip().lower()
+                action = params.get("action", [""])[0].strip() or None
+                mode = params.get("mode", [""])[0].strip() or None
+                if fmt == "jsonl":
+                    raw = export_trade_journal_jsonl(action=action, account_mode=mode).encode("utf-8")
+                    ctype = "application/x-ndjson; charset=utf-8"
+                    fname = "ai_trade_journal_training.jsonl"
+                else:
+                    raw = ("\ufeff" + export_trade_journal_csv(action=action, account_mode=mode)).encode("utf-8")
+                    ctype = "text/csv; charset=utf-8"
+                    fname = "ai_trade_journal_training.csv"
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            elif parsed.path == "/api/tracker/summary":
+                self._handle_tracker_summary(parsed.query)
+            elif parsed.path == "/api/tracker/compare":
+                self._handle_tracker_compare(parsed.query)
+            elif parsed.path == "/api/tracker/retention":
+                self._send_json({"retention": retention_status()})
+            elif parsed.path == "/api/direction/scan":
+                self._handle_direction_scan(parsed.query)
+            elif parsed.path == "/api/portfolio":
+                self._handle_portfolio(parsed.query)
+            elif parsed.path == "/api/gpt-forecast":
+                self._handle_gpt_forecast(parsed.query)
+            elif parsed.path == "/api/market/report":
+                self._handle_market_report(parsed.query)
+            elif parsed.path == "/api/market/buy-ranking":
+                self._handle_buy_ranking(parsed.query)
+            elif parsed.path == "/api/market/horizon-comparison":
+                self._handle_horizon_comparison(parsed.query)
+            elif parsed.path == "/api/vnpy/status":
+                self._send_json({"vnpy": build_vnpy_status(DEFAULT_DATA_FILE)})
+            elif parsed.path == "/api/vnpy/replay":
+                self._handle_vnpy_replay(parsed.query)
+            elif parsed.path == "/api/vnpy/market-report":
+                self._handle_vnpy_market_report(parsed.query)
+            else:
+                self._send_static(parsed.path)
+        except GPTForecastError as exc:
+            self._send_json({"error": str(exc)}, status=exc.status)
+        except SteamDTOpenAPIError as exc:
+            self._send_json({"error": str(exc), "source": "steamdt_openapi"}, status=502)
+        except (ValueError, KeyError) as exc:
+            self._send_json({"error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json({"error": str(exc)}, status=500)
+
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        try:
+            body = self._read_json_body()
+            if parsed.path == "/api/paper/order":
+                self._handle_paper_order(body)
+            elif parsed.path == "/api/items/pull":
+                item_id = str(body.get("item_id") or "").strip()
+                refresh = bool(body.get("refresh", False))
+                self._send_json(pull_real_item(item_id, refresh=refresh))
+            elif parsed.path == "/api/data/sync-now":
+                include_hourly = bool(body.get("include_hourly", True))
+                self._send_json({"ok": True, "sync": trigger_sync_async(include_hourly=include_hourly)})
+            elif parsed.path == "/api/paper/mark-to-market":
+                # 只按服务器端真实行情重估；忽略前端传入的任何价格/日期
+                prices, _quote_date = _latest_real_quotes()
+                snap = mark_to_market(prices)
+                self._send_json({"ok": True, "account": snap})
+            elif parsed.path == "/api/paper/reset":
+                account = reset_account(
+                    initial_capital=float(body.get("initial_capital", 100_000.0)),
+                    platform=str(body.get("platform", "buff")),
+                    max_single_position=float(body.get("max_single_position", 0.25)),
+                    max_drawdown_limit=float(body.get("max_drawdown_limit", 0.15)),
+                )
+                prices, _quote_date = _latest_real_quotes()
+                self._send_json({"ok": True, "account": account_snapshot(account, prices)})
+            elif parsed.path == "/api/autopilot/simulate":
+                cfg_dict = _autopilot_cfg_from_body(body)
+                self._send_json({"ok": True, "autopilot": run_autopilot_simulation(cfg_dict)})
+            elif parsed.path == "/api/autopilot/reset":
+                cfg_dict = _autopilot_cfg_from_body(body)
+                seed_days = int(body.get("seed_days", 0) or 0)
+                if seed_days > 0:
+                    raise ValueError("托管账户必须严格从当前日以纯现金起算，已禁止回溯历史日期初始化")
+                self._send_json({"ok": True, "autopilot": reset_autopilot_account(cfg_dict)})
+            elif parsed.path == "/api/autopilot/step":
+                self._send_json({"ok": True, "autopilot": step_autopilot_live()})
+            elif parsed.path == "/api/autopilot/mark":
+                execute_exits = bool(body.get("execute_exits", True))
+                self._send_json({"ok": True, "autopilot": mark_autopilot_live(execute_exits=execute_exits)})
+            elif parsed.path == "/api/tracker/optimize":
+                bucket = str(body.get("source_bucket") or "real").strip()
+                ret_days = max(1, min(90, int(body.get("retention_days", DEFAULT_RETENTION_DAYS))))
+                result = run_optimization_cycle(source_bucket=bucket, retention_days=ret_days)
+                self._send_json(result, status=200 if result.get("ok") else 400)
+            elif parsed.path == "/api/tracker/backfill":
+                bucket = str(body.get("source_bucket") or "real").strip()
+                horizon = max(3, min(30, int(body.get("horizon", 7))))
+                ret_days = max(1, min(90, int(body.get("retention_days", DEFAULT_RETENTION_DAYS))))
+                if bucket == "real":
+                    grouped_src, _ = load_real_kline_dataset()
+                else:
+                    grouped_src = group_by_item(load_market_data(DEFAULT_DATA_FILE))
+                stats = backfill_ledger_from_records(
+                    grouped_src,
+                    horizon=horizon,
+                    retention_days=ret_days,
+                    source_bucket=bucket,
+                )
+                self._send_json({"ok": True, "source_bucket": bucket, "backfill": stats})
+            elif parsed.path == "/api/tracker/prune":
+                ret_days = max(1, min(90, int(body.get("retention_days", DEFAULT_RETENTION_DAYS))))
+                synced = sync_two_week_retention(retention_days=ret_days)
+                self._send_json({"ok": True, "retention": synced})
+            else:
+                self._send_json({"error": "Not found"}, status=404)
+        except (ValueError, KeyError, TypeError) as exc:
+            self._send_json({"error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json({"error": str(exc)}, status=500)
+
+    def _read_json_body(self) -> dict[str, object]:
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(min(length, 2_000_000)).decode("utf-8", errors="replace")
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+
+    def _handle_risk_assessment(self, query: str) -> None:
+        params = parse_qs(query)
+        item = unquote(params.get("item", [""])[0])
+        if not item:
+            self._send_json({"error": "Missing item"}, status=400)
+            return
+        horizon = max(1, int(params.get("horizon", [DEFAULT_HORIZON])[0]))
+        grouped = group_by_item(load_market_data(DEFAULT_DATA_FILE))
+        if item not in grouped:
+            self._send_json({"error": f"Unknown item: {item}"}, status=404)
+            return
+        report = full_risk_report(item, grouped[item], horizon, _cost_model_from(params))
+        self._send_json({"risk": report})
+
+    def _handle_strategy_backtest(self, query: str) -> None:
+        params = parse_qs(query)
+        item = unquote(params.get("item", [""])[0])
+        if not item:
+            self._send_json({"error": "Missing item"}, status=400)
+            return
+        grouped = group_by_item(load_market_data(DEFAULT_DATA_FILE))
+        if item not in grouped:
+            self._send_json({"error": f"Unknown item: {item}"}, status=404)
+            return
+        strategy = params.get("strategy", ["vol_managed_momentum"])[0].strip()
+        model_id = params.get("model_id", ["direct_ridge"])[0].strip() or "direct_ridge"
+        horizon = max(1, min(60, int(params.get("horizon", [DEFAULT_HORIZON])[0])))
+        capital = max(1000.0, float(params.get("capital", [100_000.0])[0]))
+        max_dd = max(0.03, min(0.80, float(params.get("max_dd", [0.15])[0])))
+        max_pos = max(0.05, min(1.0, float(params.get("max_pos", [0.50])[0])))
+        rebalance = max(1, min(30, int(params.get("rebalance", [3])[0])))
+        result = run_strategy_backtest(
+            grouped[item],
+            strategy=strategy,
+            model_id=model_id,
+            cost_model=_cost_model_from(params),
+            initial_capital=capital,
+            horizon=horizon,
+            max_position=max_pos,
+            max_drawdown_limit=max_dd,
+            rebalance_every=rebalance,
+        )
+        self._send_json({"backtest": result.to_json()})
+
+    def _handle_direction_scan(self, query: str) -> None:
+        params = parse_qs(query)
+        horizon = max(1, min(30, int(params.get("horizon", [3])[0])))
+        threshold = max(0.0, min(0.35, float(params.get("threshold", [0.08])[0])))
+        grouped_real, _ = load_real_kline_dataset()
+        rows: list[dict[str, object]] = []
+        for item_id, recs in sorted(grouped_real.items()):
+            sig = predict_direction_signal(recs, horizon=horizon, confidence_threshold=threshold)
+            rows.append(
+                {
+                    "item_id": item_id,
+                    "last_price": round(recs[-1].price, 2),
+                    "last_date": recs[-1].date.isoformat(),
+                    **sig,
+                }
+            )
+        rows.sort(key=lambda r: float(r.get("confidence_margin", 0.0)), reverse=True)
+        high_conf = [r for r in rows if r.get("direction") != "ABSTAIN"]
+        self._send_json(
+            {
+                "horizon": horizon,
+                "threshold": threshold,
+                "total_items": len(rows),
+                "actionable_count": len(high_conf),
+                "abstain_count": len(rows) - len(high_conf),
+                "items": rows,
+            }
+        )
+
+    def _handle_tracker_summary(self, query: str) -> None:
+        params = parse_qs(query)
+        bucket = params.get("bucket", [""])[0].strip() or None
+        summary = summarize_tracking(source_bucket=bucket)
+        summary.pop("_normalized_residuals_by_model", None)
+        state = load_model_state()
+        history = load_optimizer_history(limit=15)
+        self._send_json(
+            {
+                "tracking": summary,
+                "model_state": state,
+                "optimizer_history": history,
+            }
+        )
+
+    def _handle_tracker_compare(self, query: str) -> None:
+        params = parse_qs(query)
+        item = unquote(params.get("item", [""])[0]).strip() or None
+        model_id = params.get("model_id", [""])[0].strip() or None
+        bucket = params.get("bucket", [""])[0].strip() or None
+        limit = max(1, min(50, int(params.get("limit", [15])[0])))
+        comparisons = list_comparisons(
+            item_id=item,
+            model_id=model_id,
+            source_bucket=bucket,
+            limit=limit,
+        )
+        self._send_json({"comparisons": comparisons, "count": len(comparisons)})
+
+    def _handle_paper_status(self) -> None:
+        account = load_account()
+        prices, quote_date = _latest_real_quotes()
+        snap = account_snapshot(account, prices)
+        snap["quote_date"] = quote_date
+        snap["quotes"] = [
+            {"item_id": iid, "price": round(px, 2)} for iid, px in sorted(prices.items(), key=lambda kv: -kv[1])
+        ]
+        self._send_json({"account": snap})
+
+    def _handle_paper_order(self, body: dict[str, object]) -> None:
+        """模拟下单：成交价与成交日期完全由服务器决定。
+
+        - 成交价 = 服务器端真实行情最新交易日收盘价（忽略前端 ``price``）；
+        - 成交日 = 服务器当前系统日期 ``date.today()``（忽略前端 ``order_date``），
+          绝不允许用历史日期回填买点、也不允许按编造价格成交。
+        """
+        item_id = str(body.get("item_id") or "").strip()
+        side = str(body.get("side") or "").strip().upper()
+        if not item_id or not side:
+            raise ValueError("item_id and side are required")
+        prices, quote_date = _latest_real_quotes()
+        price = float(prices.get(item_id, 0.0))
+        if price <= 0:
+            raise ValueError(f"标的 {item_id} 暂无真实市场行情报价，禁止按编造价格成交")
+        qty = float(body.get("qty", 1.0))
+        platform = str(body.get("platform") or "") or None
+        cm = get_cost_preset(platform) if platform else None
+        result = place_paper_order(
+            item_id=item_id,
+            side=side,
+            price=price,
+            qty=qty,
+            order_date=None,
+            cost_model=cm,
+            note=str(body.get("note") or ""),
+            prices_for_mark=prices,
+        )
+        result["quote_date"] = quote_date
+        result["market_price"] = round(price, 2)
+        self._send_json(result, status=200 if result.get("ok") else 400)
+
+    def _handle_item_names(self, query: str) -> None:
+        params = parse_qs(query)
+        q = unquote(params.get("q", [""])[0]).strip()
+        if q:
+            names = get_chinese_name_map(query=q, limit=500)
+        else:
+            grouped_default = group_by_item(load_market_data(DEFAULT_DATA_FILE))
+            grouped_real, _ = load_real_kline_dataset()
+            active_ids = sorted(set(grouped_default.keys()) | set(grouped_real.keys()))
+            names = get_chinese_name_map(active_ids)
+        self._send_json({"names": names, "count": len(names)})
+
+    def _handle_items(self, query: str) -> None:
+        params = parse_qs(query)
+        search = unquote(params.get("q", [""])[0]).strip()
+        remote = params.get("remote", ["0"])[0].lower() in {"1", "true", "yes", "on"}
+        limit = max(1, min(int(params.get("limit", [250])[0]), 500))
+        items = available_items(
+            DEFAULT_DATA_FILE,
+            query=search,
+            include_remote=remote,
+            limit=limit,
+        )
+        self._send_json({"items": items, "count": len(items), "remote": remote, "query": search})
+
+    def _handle_forecast(self, query: str) -> None:
+        params = parse_qs(query)
+        item = unquote(params.get("item", [""])[0])
+        if not item:
+            self._send_json({"error": "Missing item"}, status=400)
+            return
+        horizon = int(params.get("horizon", [DEFAULT_HORIZON])[0])
+        models = params.get("models", [""])[0]
+        live = params.get("live", ["1"])[0] in {"1", "true", "yes", "on"}
+        log_flag = params.get("log", ["1"])[0] in {"1", "true", "yes", "on"}
+        selected = [model.strip() for model in models.split(",") if model.strip()] or None
+        self._send_json(
+            forecast_item(
+                item,
+                DEFAULT_DATA_FILE,
+                horizon,
+                selected,
+                use_live=live,
+                cost_model=_cost_model_from(params),
+                record_ledger=log_flag,
+            )
+        )
+
+    def _handle_cost_estimate(self, query: str) -> None:
+        params = parse_qs(query)
+        horizon = int(params.get("horizon", [DEFAULT_HORIZON])[0])
+        cost = _cost_model_from(params)
+        self._send_json({"cost_model": cost.to_json(), "horizon": horizon})
+
+    def _handle_gpt_forecast(self, query: str) -> None:
+        params = parse_qs(query)
+        item = unquote(params.get("item", [""])[0])
+        if not item:
+            self._send_json({"error": "Missing item"}, status=400)
+            return
+        horizon = int(params.get("horizon", [DEFAULT_HORIZON])[0])
+        models = params.get("models", [""])[0]
+        live = params.get("live", ["1"])[0] in {"1", "true", "yes", "on"}
+        gpt_model = params.get("gpt_model", [""])[0].strip() or None
+        selected = [model.strip() for model in models.split(",") if model.strip()] or None
+        self._send_json(
+            gpt_forecast_item(
+                item,
+                DEFAULT_DATA_FILE,
+                horizon,
+                selected,
+                use_live=live,
+                gpt_model=gpt_model,
+            )
+        )
+
+    def _handle_vnpy_replay(self, query: str) -> None:
+        params = parse_qs(query)
+        item = unquote(params.get("item", [""])[0])
+        if not item:
+            self._send_json({"error": "Missing item"}, status=400)
+            return
+        horizon = int(params.get("horizon", [DEFAULT_HORIZON])[0])
+        limit = int(params.get("limit", [180])[0])
+        models = params.get("models", [""])[0]
+        live = params.get("live", ["1"])[0] in {"1", "true", "yes", "on"}
+        selected = [model.strip() for model in models.split(",") if model.strip()] or None
+        self._send_json(
+            run_vnpy_replay(
+                item,
+                data_file=DEFAULT_DATA_FILE,
+                limit=limit,
+                horizon=horizon,
+                models=selected,
+                use_live=live,
+            )
+        )
+
+    def _handle_portfolio(self, query: str) -> None:
+        """组合层面风险与权重建议。
+
+        query:
+            items=名称A,名称B   可选，缺省用本地数据里的前 N 个标的
+            limit=20            标的数量上限
+            method=risk_parity  equal | risk_parity
+            horizon=14
+        """
+        params = parse_qs(query)
+        raw_items = params.get("items", [""])[0]
+        limit = max(2, min(int(params.get("limit", [20])[0]), 60))
+        method = params.get("method", ["risk_parity"])[0]
+        horizon = max(1, int(params.get("horizon", [DEFAULT_HORIZON])[0]))
+
+        grouped = group_by_item(load_market_data(DEFAULT_DATA_FILE))
+        if raw_items:
+            requested = [unquote(name).strip() for name in raw_items.split(",") if name.strip()]
+            names = [name for name in requested if name in grouped]
+            missing = [name for name in requested if name not in grouped]
+        else:
+            names = sorted(grouped)[:limit]
+            missing = []
+
+        if len(names) < 2:
+            self._send_json(
+                {"error": "Need at least 2 valid items", "missing": missing}, status=400
+            )
+            return
+
+        sub_grouped = {name: grouped[name] for name in names}
+        series = {name: [record.price for record in grouped[name]] for name in names}
+        weights = suggest_weights_from_records(sub_grouped, method=method, horizon=horizon)
+        forecast = portfolio_forecast(series, horizon=horizon)
+        self._send_json(
+            {
+                "method": method,
+                "horizon": horizon,
+                "missing_items": missing,
+                "weights": weights,
+                "forecast": forecast,
+                "note": (
+                    "组合层面的预测不确定性按 1/sqrt(N) 衰减（已按真实交易日严格对齐相关性并使用 EWMA 波动率）。"
+                    "它压低波动与回撤，但不提高单标的点预测期望。"
+                ),
+            }
+        )
+
+    def _handle_market_report(self, query: str) -> None:
+        params = parse_qs(query)
+        limit = int(params.get("limit", [12])[0])
+        self._send_json({"report": build_market_flow_report(DEFAULT_DATA_FILE, limit=limit).to_json()})
+
+    def _handle_buy_ranking(self, query: str) -> None:
+        params = parse_qs(query)
+        limit = int(params.get("limit", [30])[0])
+        horizon = int(params.get("horizon", [14])[0])
+        ranking = build_buy_ranking(
+            DEFAULT_DATA_FILE, limit=limit, horizon=horizon, cost_model=_cost_model_from(params)
+        )
+        self._send_json({"ranking": ranking.to_json()})
+
+    def _handle_horizon_comparison(self, query: str) -> None:
+        params = parse_qs(query)
+        limit = int(params.get("limit", [10])[0])
+        self._send_json(
+            {
+                "comparison": build_horizon_comparison(
+                    DEFAULT_DATA_FILE, limit=limit, cost_model=_cost_model_from(params)
+                )
+            }
+        )
+
+    def _handle_vnpy_market_report(self, query: str) -> None:
+        params = parse_qs(query)
+        limit = int(params.get("limit", [12])[0])
+        self._send_json(run_vnpy_market_report(data_file=DEFAULT_DATA_FILE, limit=limit))
+
+    def _handle_steamdt(self, query: str) -> None:
+        params = parse_qs(query)
+        item = unquote(params.get("item", [""])[0])
+        if not item:
+            self._send_json({"error": "Missing item"}, status=400)
+            return
+        self._send_json({"snapshot": snapshot_to_json(fetch_snapshot(item))})
+
+    def _send_json(self, payload: object, status: int = 200) -> None:
+        body = _json_bytes(payload)
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_static(self, request_path: str) -> None:
+        relative = "index.html" if request_path in {"", "/"} else request_path.lstrip("/")
+        file_path = (WEB_DIR / relative).resolve()
+        if WEB_DIR.resolve() not in file_path.parents and file_path != WEB_DIR.resolve():
+            self._send_json({"error": "Forbidden"}, status=403)
+            return
+        if not file_path.exists() or not file_path.is_file():
+            self._send_json({"error": "Not found"}, status=404)
+            return
+        body = file_path.read_bytes()
+        content_type = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
+        if file_path.suffix in {".html", ".css", ".js"}:
+            content_type += "; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt: str, *args) -> None:
+        print("[%s] %s" % (self.log_date_time_string(), fmt % args))
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run the CS skin quant forecasting dashboard.")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    return parser
+
+
+def main() -> None:
+    args = build_arg_parser().parse_args()
+    if not DEFAULT_DATA_FILE.exists():
+        import subprocess
+        import sys
+
+        gen_script = ROOT_DIR / "scripts" / "generate_sample_data.py"
+        if gen_script.exists():
+            print(f"Bootstrapping missing {DEFAULT_DATA_FILE} via {gen_script}...")
+            DEFAULT_DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run([sys.executable, str(gen_script)], check=True)
+        else:
+            raise SystemExit(
+                f"Missing data file: {DEFAULT_DATA_FILE}. Run: python scripts/generate_sample_data.py"
+            )
+    print(f"CS skin quant dashboard: http://{args.host}:{args.port}")
+    print(f"Project root: {ROOT_DIR}")
+    start_auto_sync_worker()
+    print("Background SteamDT auto-sync worker started (every 30m).")
+    server = ThreadingHTTPServer((args.host, args.port), QuantRequestHandler)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,9 @@
+# Core quantitative & ML runtime dependencies
+numpy>=1.26
+scipy>=1.11
+pandas>=2.1
+scikit-learn>=1.4
+statsmodels>=0.14
+
+# Testing (optional in production container)
+pytest>=8.0

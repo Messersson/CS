@@ -1,0 +1,913 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CS QUANT PRO · 饰品量化交易终端</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+  </head>
+  <body>
+    <!-- 顶部全局命令栏（替代占空间的侧栏） -->
+    <header class="terminal-header">
+      <div class="brand-lockup">
+        <div class="brand-badge">CQ</div>
+        <div class="brand-title">
+          <strong>CS QUANT PRO</strong>
+          <span>SteamDT · Wyckoff · Closed-Loop</span>
+        </div>
+      </div>
+
+      <nav class="cmd-nav" role="tablist" aria-label="交易终端视图">
+        <button class="nav-tab is-active" type="button" data-view-target="overview">总览</button>
+        <button class="nav-tab" type="button" data-view-target="radar">方向雷达</button>
+        <button class="nav-tab" type="button" data-view-target="flow">曲线主力</button>
+        <button class="nav-tab" type="button" data-view-target="buy">买入排行</button>
+        <button class="nav-tab" type="button" data-view-target="models">模型对比</button>
+        <button class="nav-tab" type="button" data-view-target="backtest">策略回测</button>
+        <button class="nav-tab" type="button" data-view-target="paper">模拟实盘</button>
+        <button class="nav-tab" type="button" data-view-target="autopilot">AI 托管</button>
+        <button class="nav-tab" type="button" data-view-target="tracker">误差追踪</button>
+        <button class="nav-tab" type="button" data-view-target="agents">智能体</button>
+      </nav>
+
+      <div class="cmd-actions">
+        <select id="horizonSelect" class="ctrl-select" title="预测周期">
+          <option value="3">3 天</option>
+          <option value="7">7 天</option>
+          <option value="14" selected>14 天</option>
+          <option value="30">30 天</option>
+          <option value="60">60 天</option>
+        </select>
+        <select id="platformSelect" class="ctrl-select" title="交易平台成本与T+7锁定">
+          <option value="buff">BUFF (2.5%)</option>
+          <option value="buff_withdraw">BUFF+提现</option>
+          <option value="youpin">悠悠有品 (2.0%)</option>
+          <option value="csfloat">CSFloat</option>
+          <option value="c5">C5GAME</option>
+          <option value="steam">Steam (~15%)</option>
+          <option value="otc_low">自有渠道 (1.0%)</option>
+        </select>
+        <button id="openModelsBtn" class="btn btn-ghost" type="button">模型 (<span id="selectedModelCount">6</span>)</button>
+        <button id="runForecastBtn" class="btn btn-primary" type="button">运行分析</button>
+        <button id="langToggleBtn" class="btn btn-ghost" type="button" title="一键切换饰品名称中/英文显示" style="padding:0 10px">英文名</button>
+        <button id="themeToggleBtn" class="btn btn-ghost btn-icon" type="button" title="切换暗色/亮色主题">☀</button>
+      </div>
+    </header>
+
+    <!-- 实时标的切换与状态条 -->
+    <div class="ticker-strip">
+      <div class="instrument-picker">
+        <div class="catalog-search-wrap">
+          <input id="itemSearch" class="ctrl-input instrument-search" type="search" placeholder="搜中/英文饰品（回车搜全库）" autocomplete="off" />
+          <button id="catalogSearchBtn" class="btn btn-ghost" style="height:32px;padding:0 10px;font-size:11.5px" type="button" title="在全库 45,907 个 CS2 饰品中搜索并一键拉取真实走势">搜全库</button>
+          <div id="catalogPopover" class="catalog-popover" hidden>
+            <div class="catalog-popover-head">
+              <span id="catalogPopoverMeta">全库 45,907 饰品 · 本地真实池 -- 品</span>
+              <button id="catalogPopoverClose" class="btn btn-ghost btn-icon" style="width:24px;height:24px;font-size:11px" type="button">✕</button>
+            </div>
+            <div id="catalogResults" class="catalog-results"></div>
+          </div>
+        </div>
+        <select id="itemSelect" class="ctrl-select instrument-select"></select>
+        <label class="live-check">
+          <input id="liveToggle" type="checkbox" checked />
+          <span>SteamDT 实时</span>
+        </label>
+      </div>
+      <div class="ticker-meta">
+        <span class="pill pill-brand" id="itemPoolPill">真实池 -- 品</span>
+        <span class="pill" id="dataSourcePill">数据源：加载中</span>
+        <span class="pill" id="costPill">往返成本 -- · T+7</span>
+        <span class="pill pill-brand" id="optVersionPill">闭环校准 v--</span>
+        <span class="status-dot" id="statusText">初始化</span>
+      </div>
+    </div>
+
+    <main class="shell-main">
+      <!-- ==================== 1. 总览（10秒决策驾驶舱） ==================== -->
+      <section class="view-panel is-visible" data-view="overview">
+        <div class="kpi-strip">
+          <article class="kpi-tile tone-up" id="kpiDirTile">
+            <div class="kpi-label"><span>高置信方向概率</span><span id="kpiDirTier">--</span></div>
+            <div class="kpi-value" id="kpiDirProb">--</div>
+            <div class="kpi-foot" id="kpiDirCall">等待方向模型计算...</div>
+          </article>
+          <article class="kpi-tile">
+            <div class="kpi-label"><span>最佳模型预期回报（毛 / 净）</span><span id="kpiBestModel">--</span></div>
+            <div class="kpi-value" id="kpiExpectedReturn">--</div>
+            <div class="kpi-foot" id="kpiNetReturnFoot">扣成本净收益 --</div>
+          </article>
+          <article class="kpi-tile">
+            <div class="kpi-label"><span>当前价 → 目标价</span><span>止盈 / 止损</span></div>
+            <div class="kpi-value"><span id="kpiPriceNow">--</span> → <span id="kpiPriceTarget">--</span></div>
+            <div class="kpi-foot" id="kpiTpSl">止盈 -- · 止损 --</div>
+          </article>
+          <article class="kpi-tile tone-warn">
+            <div class="kpi-label"><span>风险状态与建议仓位</span><span id="kpiRegime">--</span></div>
+            <div class="kpi-value" id="kpiRiskPosition">--</div>
+            <div class="kpi-foot" id="kpiVarFoot">95% VaR/CVaR -- · 凯利 --</div>
+          </article>
+        </div>
+
+        <div id="warningBox" class="alert-banner" style="display:none"></div>
+
+        <div class="grid-hero">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h3 id="chartTitle">价格预测曲线与 90% 保形区间</h3>
+                <span class="card-sub" id="chartSubtitle">历史真实价格与多模型样本外校准预测</span>
+              </div>
+              <div class="chart-tools">
+                <span class="chart-hint">滚轮缩放 · Shift 纵轴 · 拖拽平移 · 双击复位</span>
+                <button id="chartReset" class="btn btn-ghost" style="height:26px;padding:0 10px;font-size:11px" type="button" hidden>复位</button>
+              </div>
+            </div>
+            <div class="chart-frame">
+              <canvas id="priceChart" width="1100" height="440"></canvas>
+            </div>
+          </article>
+
+          <article class="card" style="display:flex;flex-direction:column;gap:12px">
+            <div class="card-head" style="margin-bottom:0">
+              <h3>量化结论与风控闸门</h3>
+              <span class="pill" id="planStatusPill">--</span>
+            </div>
+            <div class="signal-row">
+              <div class="signal-pill HOLD" id="tradeSignal">--</div>
+              <div class="signal-copy">
+                <h4 id="layoutSummary">等待分析</h4>
+                <p id="decisionText">正在汇总多模型回测、方向堆叠概率与成本门槛。</p>
+              </div>
+            </div>
+            <div class="grid-auto-stats" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+              <div class="stat-box"><span>相对随机漫步</span><b id="statEdge">--</b></div>
+              <div class="stat-box"><span>FDR q 值</span><b id="statFdr">--</b></div>
+              <div class="stat-box"><span>区间倍数 k</span><b id="statIntervalK">--</b></div>
+              <div class="stat-box"><span>方向命中率</span><b id="statDirAcc">--</b></div>
+              <div class="stat-box"><span>MAPE / RMSE</span><b id="statMapeRmse">--</b></div>
+              <div class="stat-box"><span>主力阶段</span><b id="statPhase">--</b></div>
+            </div>
+            <div>
+              <div class="card-head" style="margin-bottom:6px">
+                <h3 style="font-size:12px">模型综合排名</h3>
+                <span class="card-sub">按可信度与误差排序</span>
+              </div>
+              <div id="rankingList" class="rank-list"></div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ==================== 2. 方向雷达（全市场高置信扫描） ==================== -->
+      <section class="view-panel" data-view="radar">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h3>全市场高置信方向雷达（ll + wyckoff + cal）</h3>
+              <span class="card-sub">经 30 个真实饰品 × 365 天消融验证：3 日窗 AUC=0.618，高置信门控多空均衡命中率最高 77.2%</span>
+            </div>
+            <button id="radarScanBtn" class="btn btn-primary" type="button">扫描 30 个真实标的</button>
+          </div>
+          <div class="toolbar-row" style="margin-bottom:12px">
+            <label>
+              <span>预测周期</span>
+              <select id="radarHorizon" class="ctrl-select">
+                <option value="3" selected>3 天（AUC 最强）</option>
+                <option value="7">7 天（匹配 T+7）</option>
+                <option value="14">14 天</option>
+              </select>
+            </label>
+            <label>
+              <span>置信度门控 τ（|P−0.5| ≥ τ）</span>
+              <select id="radarThreshold" class="ctrl-select">
+                <option value="0.05">0.05（宽松 · 约 62.9% 命中）</option>
+                <option value="0.08" selected>0.08（均衡 · 约 65.6% 命中）</option>
+                <option value="0.12">0.12（严格 · 约 69.2% 命中）</option>
+                <option value="0.16">0.16（极严 · 约 74.2% 命中）</option>
+              </select>
+            </label>
+            <span class="card-sub" id="radarMeta">点击右侧按钮扫描全市场实时信号</span>
+          </div>
+          <div class="grid-auto-stats" style="margin-bottom:12px">
+            <div class="stat-box"><span>扫描标的</span><b id="rdTotal">--</b></div>
+            <div class="stat-box"><span>高置信可执行</span><b id="rdActionable">--</b></div>
+            <div class="stat-box"><span>看涨 UP</span><b class="is-up" id="rdUpCount">--</b></div>
+            <div class="stat-box"><span>看跌 DOWN</span><b class="is-down" id="rdDownCount">--</b></div>
+            <div class="stat-box"><span>低把握观望过滤</span><b id="rdAbstain">--</b></div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>饰品标的</th>
+                  <th class="is-num">最新价</th>
+                  <th>方向结论</th>
+                  <th>置信等级</th>
+                  <th class="is-num">P(涨)</th>
+                  <th>概率标尺 (0%—50%—100%)</th>
+                  <th>核心驱动因子</th>
+                </tr>
+              </thead>
+              <tbody id="radarRows">
+                <tr><td colspan="7" class="table-empty">点击「扫描 30 个真实标的」获取最新方向概率与置信度分级</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- ==================== 3. 曲线主力 ==================== -->
+      <section class="view-panel" data-view="flow">
+        <div class="grid-2">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h3>威科夫纯曲线主力与布局证据</h3>
+                <span class="card-sub" id="detectionModeBadge">等待加载</span>
+              </div>
+              <span class="pill pill-brand" id="layoutSourcePill">规则</span>
+            </div>
+            <div class="grid-auto-stats" style="margin-bottom:12px">
+              <div class="stat-box"><span>布局强度</span><b id="flStrength">--</b></div>
+              <div class="stat-box"><span>收盘强弱 CLV</span><b id="flClv">--</b></div>
+              <div class="stat-box"><span>影线托盘差</span><b id="flWick">--</b></div>
+              <div class="stat-box"><span>极差收敛度</span><b id="flSqueeze">--</b></div>
+              <div class="stat-box"><span>24h TWAP 偏离</span><b id="flTwap">--</b></div>
+              <div class="stat-box"><span>下探修复弹性</span><b id="flDipRec">--</b></div>
+            </div>
+            <div id="phaseProbabilities" class="prob-bars"></div>
+            <ul id="layoutEvidence" class="evidence-list"></ul>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h3>跨平台盘口与市场资金扫描</h3>
+                <span class="card-sub" id="quoteCount">--</span>
+              </div>
+              <button id="marketReportBtn" class="btn btn-primary" type="button">扫描全市场资金</button>
+            </div>
+            <div class="grid-auto-stats" style="margin-bottom:12px">
+              <div class="stat-box"><span>跨平台最低</span><b id="platformLow">--</b></div>
+              <div class="stat-box"><span>跨平台最高</span><b id="platformHigh">--</b></div>
+              <div class="stat-box"><span>跨平台价差</span><b id="platformSpread">--</b></div>
+              <div class="stat-box"><span>买卖盘比</span><b id="bidSellRatio">--</b></div>
+            </div>
+            <div id="quoteList" class="quote-grid" style="margin-bottom:12px"></div>
+            <div class="card-head" style="margin-bottom:6px">
+              <h3 style="font-size:12px">主力吸筹排行</h3>
+              <span class="card-sub" id="marketReportStatus">未扫描</span>
+            </div>
+            <div id="topAccumulationList" class="rank-list"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ==================== 4. 买入排行 ==================== -->
+      <section class="view-panel" data-view="buy">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h3>扣成本净收益买入排行</h3>
+              <span class="card-sub" id="buySummary">按当前平台精确往返成本与 T+7 约束过滤</span>
+            </div>
+            <button id="buyRefreshBtn" class="btn btn-ghost" type="button">刷新扫描</button>
+          </div>
+          <div class="grid-auto-stats" style="margin-bottom:12px">
+            <div class="stat-box"><span>扫描标的</span><b id="buyItemCount">--</b></div>
+            <div class="stat-box"><span>往返成本</span><b id="buyCostRate">--</b></div>
+            <div class="stat-box"><span>净收益为正</span><b id="buyProfitableCount">--</b></div>
+            <div class="stat-box"><span>达标可买</span><b id="buyQualifiedCount">--</b></div>
+            <div class="stat-box"><span>最高净收益</span><b id="buyBestNet">--</b></div>
+            <div class="stat-box"><span>中位覆盖成本概率</span><b id="riskMedianProb">--</b></div>
+          </div>
+          <div id="buyList" class="buy-bar" style="margin-bottom:14px"></div>
+          <div class="card-head">
+            <h3>持有周期历史实测对比（非外推）</h3>
+            <span class="card-sub" id="horizonVerdict">成本按次收取，不随持有期摊薄</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>周期</th>
+                  <th class="is-num">净收益为正</th>
+                  <th class="is-num">达标数</th>
+                  <th class="is-num">占比</th>
+                  <th class="is-num">市场均值</th>
+                  <th class="is-num">市场中位</th>
+                  <th class="is-num">最高净收益</th>
+                  <th>分布</th>
+                </tr>
+              </thead>
+              <tbody id="horizonRows"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- ==================== 5. 模型对比 ==================== -->
+      <section class="view-panel" data-view="models">
+        <div class="grid-2">
+          <article class="card">
+            <div class="card-head"><h3>模型收益卡片</h3><span class="card-sub">目标价、净收益与风险</span></div>
+            <div id="modelCards" class="model-card-grid"></div>
+          </article>
+          <article class="card">
+            <div class="card-head"><h3>近 30 日量价结构</h3><span class="card-sub">涨红跌绿</span></div>
+            <div class="grid-auto-stats" style="margin-bottom:10px">
+              <div class="stat-box"><span>30日涨跌</span><b id="histChange30">--</b></div>
+              <div class="stat-box"><span>波动率</span><b id="histVolatility">--</b></div>
+              <div class="stat-box"><span>放量倍数</span><b id="histVolumeRatio">--</b></div>
+              <div class="stat-box"><span>流动性</span><b id="histLiquidity">--</b></div>
+            </div>
+            <div class="chart-frame"><canvas id="volumeChart" width="700" height="220"></canvas></div>
+          </article>
+        </div>
+        <article class="card">
+          <div class="card-head"><h3>模型回测明细与交易计划矩阵</h3><span class="card-sub">含配对 t、FDR q 与风控状态</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>模型</th>
+                  <th>信号</th>
+                  <th>状态</th>
+                  <th>主力阶段</th>
+                  <th class="is-num">目标价</th>
+                  <th class="is-num">预期毛收益</th>
+                  <th class="is-num">净收益</th>
+                  <th class="is-num">建议仓位</th>
+                  <th class="is-num">MAPE</th>
+                  <th class="is-num">t 值</th>
+                  <th class="is-num">FDR q</th>
+                  <th class="is-num">方向命中</th>
+                  <th class="is-num">止盈 / 止损</th>
+                </tr>
+              </thead>
+              <tbody id="planRows"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- ==================== 6. 策略回测（T+7 模拟实盘） ==================== -->
+      <section class="view-panel" data-view="backtest">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h3>T+7 模拟实盘策略回测</h3>
+              <span class="card-sub" id="btStatus">无前视 T+1 成交 · 精确复利成本 · 回撤熔断</span>
+            </div>
+            <button id="btRunButton" class="btn btn-primary" type="button">运行策略回测</button>
+          </div>
+          <div class="toolbar-row" style="margin-bottom:12px">
+            <label><span>策略</span>
+              <select id="btStrategy" class="ctrl-select">
+                <option value="vol_managed_momentum">波动率控制动量</option>
+                <option value="mean_reversion_gated">均值回归门控</option>
+                <option value="model_signal">预测模型驱动</option>
+                <option value="buy_and_hold">买入持有基准</option>
+              </select>
+            </label>
+            <label><span>模型（模型驱动用）</span>
+              <select id="btModel" class="ctrl-select">
+                <option value="wyckoff_panel">Wyckoff Panel</option>
+                <option value="direct_ridge">Direct Vol-Scaled Ridge</option>
+                <option value="arima">ARIMA</option>
+                <option value="theta">Theta</option>
+                <option value="ensemble">Ensemble</option>
+              </select>
+            </label>
+            <label><span>初始资产 (¥)</span><input id="btCapital" class="ctrl-input" type="number" placeholder="请输入资产金额" min="100" step="100" style="width:130px" /></label>
+            <label><span>熔断回撤 (%)</span><input id="btMaxDD" class="ctrl-input" type="number" value="15" min="3" max="80" /></label>
+          </div>
+          <div id="btWarnings" class="alert-banner" style="display:none;margin-bottom:12px"></div>
+          <div class="grid-auto-stats" style="margin-bottom:12px">
+            <div class="stat-box"><span>总收益率</span><b id="btTotalReturn">--</b></div>
+            <div class="stat-box"><span>基准收益</span><b id="btBenchReturn">--</b></div>
+            <div class="stat-box"><span>CAGR</span><b id="btCagr">--</b></div>
+            <div class="stat-box"><span>夏普比率</span><b id="btSharpe">--</b></div>
+            <div class="stat-box"><span>索提诺比率</span><b id="btSortino">--</b></div>
+            <div class="stat-box"><span>最大回撤</span><b id="btMaxDDOut">--</b></div>
+            <div class="stat-box"><span>胜率 / 笔数</span><b id="btWinRate">--</b></div>
+            <div class="stat-box"><span>盈亏因子</span><b id="btProfitFactor">--</b></div>
+            <div class="stat-box"><span>费用损耗</span><b id="btFees">--</b></div>
+            <div class="stat-box"><span>T+7 拦截</span><b id="btLockBlocks">--</b></div>
+          </div>
+          <div class="chart-frame" style="margin-bottom:12px"><canvas id="equityChart" width="1100" height="300"></canvas></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>入场日</th><th>出场日</th><th class="is-num">持有天数</th>
+                  <th class="is-num">买入价</th><th class="is-num">卖出价</th>
+                  <th class="is-num">净盈亏</th><th class="is-num">净收益率</th>
+                  <th class="is-num">费用</th><th>原因</th>
+                </tr>
+              </thead>
+              <tbody id="btTrades"><tr><td colspan="9" class="table-empty">点击「运行策略回测」查看净值曲线与成交明细</td></tr></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- ==================== 7. 模拟实盘 ==================== -->
+      <section class="view-panel" data-view="paper">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h3>模拟实盘账本与事前风控</h3>
+              <span class="card-sub" id="paperKillStatus">加载中...</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <input id="paperResetCapital" class="ctrl-input" type="number" min="100" step="100" placeholder="重置资产 (¥)" style="width:132px" title="重置模拟账户时使用的初始资产金额" />
+              <button id="paperMtmButton" class="btn btn-ghost" type="button">重估净值</button>
+              <button id="paperResetButton" class="btn btn-ghost" type="button">重置账户</button>
+            </div>
+          </div>
+          <div class="grid-auto-stats" style="margin-bottom:12px">
+            <div class="stat-box"><span>总权益</span><b id="paperEquity">--</b></div>
+            <div class="stat-box"><span>可用现金</span><b id="paperCash">--</b></div>
+            <div class="stat-box"><span>T+7 锁定市值</span><b id="paperLocked">--</b></div>
+            <div class="stat-box"><span>累计收益</span><b id="paperTotalReturn">--</b></div>
+            <div class="stat-box"><span>已实现盈亏</span><b id="paperRealized">--</b></div>
+            <div class="stat-box"><span>未实现盈亏</span><b id="paperUnrealized">--</b></div>
+            <div class="stat-box"><span>当前回撤</span><b id="paperDrawdown">--</b></div>
+            <div class="stat-box"><span>累计费用</span><b id="paperFees">--</b></div>
+          </div>
+          <div class="toolbar-row" style="margin-bottom:12px">
+            <label><span>标的（仅支持真实行情）</span>
+              <select id="paperItem" class="ctrl-select"></select>
+            </label>
+            <label><span>方向</span>
+              <select id="paperSide" class="ctrl-select">
+                <option value="BUY">买入 (BUY)</option>
+                <option value="SELL">卖出 (SELL)</option>
+              </select>
+            </label>
+            <label><span>数量</span><input id="paperQty" class="ctrl-input" type="number" min="1" step="1" value="1" /></label>
+            <label><span>成交价（真实行情·不可改）</span><input id="paperQuote" class="ctrl-input" type="text" readonly tabindex="-1" style="min-width:248px" title="严禁手工报价：买入/卖出均按提交时服务器端真实行情最新交易日收盘价成交，且以提交当日为成交日" /></label>
+            <label style="flex:1;min-width:160px"><span>备注</span><input id="paperNote" class="ctrl-input" type="text" placeholder="模拟实盘验证记录" /></label>
+            <button id="paperOrderButton" class="btn btn-primary" type="button">提交模拟单</button>
+          </div>
+          <p class="card-sub" style="margin:-4px 0 12px">交易规则：成交价只取服务器端真实行情最新价；成交日一律为提交当日（不接受历史日期回填）；买入后强制 T+7 冷却，冷却期内不可卖出。</p>
+          <div id="paperMessage" class="alert-banner" style="display:none;margin-bottom:12px"></div>
+          <h4 class="sub-head" style="margin-bottom:6px">当前持仓（含 CS2 T+7 解锁倒计时）</h4>
+          <div class="table-wrap" style="margin-bottom:12px">
+            <table>
+              <thead>
+                <tr><th>标的</th><th>买入日</th><th>解锁日</th><th>状态</th><th class="is-num">数量</th><th class="is-num">成本价</th><th class="is-num">现价</th><th class="is-num">浮动盈亏</th></tr>
+              </thead>
+              <tbody id="paperPositions"></tbody>
+            </table>
+          </div>
+          <h4 class="sub-head" style="margin-bottom:6px">委托与风控审计流水</h4>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>日期</th><th>标的</th><th>方向</th><th>状态</th><th class="is-num">数量</th><th class="is-num">成交价</th><th class="is-num">费用</th><th>风控/成交说明</th></tr>
+              </thead>
+              <tbody id="paperOrders"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- ==================== 8. AI 托管（模型自主资金分配与真实盈亏追踪） ==================== -->
+      <section class="view-panel" data-view="autopilot">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h3>AI 自动托管交易账户（多饰品自主选品 · 资金分配 · 真实盈亏）</h3>
+              <span class="card-sub" id="apSubtitle">基于 SteamDT 30 品 × 365 天真实行情 · 严格因果零前视 · 精确往返费率与 T+7 锁定</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <div class="seg-toggle" role="tablist" aria-label="托管模式">
+                <button id="apModeLiveBtn" class="seg-btn is-active" type="button" data-ap-mode="live">持续托管账户 (从今日起算)</button>
+                <button id="apModeSimBtn" class="seg-btn" type="button" data-ap-mode="sim">历史因果回测 (研究用)</button>
+              </div>
+              <button id="apRunSimBtn" class="btn btn-primary" type="button" style="display:none">运行历史研究回测</button>
+              <button id="apStepLiveBtn" class="btn btn-primary" type="button">执行今日 AI 调仓</button>
+              <button id="apMarkLiveBtn" class="btn btn-ghost" type="button">按最新行情盯市</button>
+              <button id="apResetLiveBtn" class="btn btn-ghost" type="button">从今日新建空账户</button>
+            </div>
+          </div>
+
+          <div class="capital-bar" style="margin-bottom:10px">
+            <div class="capital-input-group">
+              <span class="capital-label">我的初始资产 (¥)</span>
+              <input id="apCapital" class="ctrl-input capital-input" type="number" min="100" step="100" placeholder="输入金额，如 10000" />
+            </div>
+            <div class="capital-presets" aria-label="快捷金额">
+              <span class="card-sub">快捷填入：</span>
+              <button type="button" class="cap-chip" data-cap-preset="1000">¥1,000</button>
+              <button type="button" class="cap-chip" data-cap-preset="5000">¥5,000</button>
+              <button type="button" class="cap-chip" data-cap-preset="10000">¥10,000</button>
+              <button type="button" class="cap-chip" data-cap-preset="30000">¥30,000</button>
+              <button type="button" class="cap-chip" data-cap-preset="50000">¥50,000</button>
+              <button type="button" class="cap-chip" data-cap-preset="100000">¥100,000</button>
+            </div>
+            <span class="card-sub">输入后自动记忆并同步至策略回测与模拟实盘重置</span>
+          </div>
+
+          <div class="toolbar-row" style="margin-bottom:12px">
+            <label><span>决策模型引擎</span>
+              <select id="apEngine" class="ctrl-select">
+                <option value="blend" selected>双引擎共振融合 (推荐)</option>
+                <option value="direction_stack">方向堆叠模型 (17维)</option>
+                <option value="wyckoff_panel">威科夫面板模型</option>
+              </select>
+            </label>
+            <label><span>交易平台</span>
+              <select id="apPlatform" class="ctrl-select">
+                <option value="buff">BUFF (2.5%+提1%)</option>
+                <option value="buff_withdraw">BUFF 提现版</option>
+                <option value="youpin">悠悠有品 (2%+提1%)</option>
+                <option value="csfloat">CSFloat (2%+提2.5%)</option>
+                <option value="c5">C5GAME (2%+提1%)</option>
+                <option value="steam">Steam (~15%)</option>
+                <option value="otc_low">自有渠道 (1.0%)</option>
+              </select>
+            </label>
+            <label title="平台卖出成交手续费率（切换平台自动填入，可按VIP折扣微调）"><span>交易费%</span><input id="apFeeRate" class="ctrl-input" type="number" value="2.5" min="0" max="30" step="0.1" style="width:66px" /></label>
+            <label title="余额提现至支付宝/银行卡的手续费率（场内换仓不重复扣，仅结算提现时扣一次）"><span>提现费%</span><input id="apWithdrawRate" class="ctrl-input" type="number" value="1.0" min="0" max="20" step="0.1" style="width:66px" /></label>
+            <label><span>盈利口径</span>
+              <select id="apPnlBasis" class="ctrl-select">
+                <option value="cash_out" selected>提现到手(扣全费)</option>
+                <option value="in_platform">场内滚存(无提现费)</option>
+              </select>
+            </label>
+            <label><span>演练窗口</span>
+              <select id="apLookback" class="ctrl-select">
+                <option value="30">近 30 天</option>
+                <option value="60">近 60 天</option>
+                <option value="90" selected>近 90 天</option>
+                <option value="120">近 120 天</option>
+                <option value="180">近 180 天</option>
+              </select>
+            </label>
+            <label><span>预测周期</span>
+              <select id="apHorizon" class="ctrl-select">
+                <option value="3">3 天</option>
+                <option value="7" selected>7 天</option>
+                <option value="14">14 天</option>
+              </select>
+            </label>
+            <label><span>调仓间隔</span>
+              <select id="apRebalance" class="ctrl-select">
+                <option value="1">每日</option>
+                <option value="3">每 3 天</option>
+                <option value="5">每 5 天</option>
+                <option value="7" selected>每周</option>
+              </select>
+            </label>
+            <label><span>最大持仓</span><input id="apMaxPos" class="ctrl-input" type="number" value="5" min="1" max="20" style="width:62px" /></label>
+            <label><span>单品上限%</span><input id="apMaxWeight" class="ctrl-input" type="number" value="20" min="5" max="50" style="width:68px" /></label>
+            <label title="BUFF往返成本4.81%+T+7，建议阈值≥0.12过滤低把握磨损单"><span>置信阈值</span><input id="apThreshold" class="ctrl-input" type="number" value="0.12" min="0.01" max="0.25" step="0.01" style="width:68px" /></label>
+            <label><span>止盈%</span><input id="apTakeProfit" class="ctrl-input" type="number" value="15" min="3" max="60" style="width:60px" /></label>
+            <label><span>止损%</span><input id="apStopLoss" class="ctrl-input" type="number" value="10" min="2" max="40" style="width:60px" /></label>
+            <label><span>分配方式</span>
+              <select id="apSizing" class="ctrl-select">
+                <option value="inverse_vol" selected>置信度÷波动率</option>
+                <option value="equal">等权分配</option>
+              </select>
+            </label>
+          </div>
+
+          <div id="apVerdictBanner" class="alert-banner" style="display:none;margin-bottom:12px"></div>
+
+          <div class="ap-kpi-grid" style="margin-bottom:12px">
+            <div class="kpi-tile" id="apTileEquity">
+              <div class="kpi-label"><span>账户总资产</span><span id="apWindowLabel">--</span></div>
+              <div class="kpi-value" id="apFinalEquity">--</div>
+              <div class="kpi-foot" id="apEquityFoot">初始 -- · 现金 --</div>
+            </div>
+            <div class="kpi-tile" id="apTilePnl">
+              <div class="kpi-label"><span>扣费净盈亏</span><span id="apReturnBadge">--</span></div>
+              <div class="kpi-value" id="apNetPnl">--</div>
+              <div class="kpi-foot" id="apPnlSplit">已实现 -- · 未实现 --</div>
+            </div>
+            <div class="kpi-tile" id="apTileAlpha">
+              <div class="kpi-label"><span>跑赢等权基准（超额）</span><span id="apBenchReturn">--</span></div>
+              <div class="kpi-value" id="apExcessReturn">--</div>
+              <div class="kpi-foot" id="apCagrFoot">年化 CAGR --</div>
+            </div>
+            <div class="kpi-tile">
+              <div class="kpi-label"><span>夏普 / 索提诺</span><span id="apMaxDdBadge">--</span></div>
+              <div class="kpi-value" id="apSharpeSortino">--</div>
+              <div class="kpi-foot" id="apExposureFoot">平均仓位 -- · 换手 --</div>
+            </div>
+            <div class="stat-box"><span>成交胜率 / 笔数</span><b id="apWinRate">--</b></div>
+            <div class="stat-box"><span>盈亏比 / 平均持有</span><b id="apProfitFactor">--</b></div>
+            <div class="stat-box"><span>累计手续费损耗</span><b id="apFeesPaid">--</b></div>
+            <div class="stat-box"><span>T+7 锁定拦截</span><b id="apLockBlocks">--</b></div>
+          </div>
+
+          <div class="ap-chart-grid" style="margin-bottom:12px">
+            <div class="card ap-subcard">
+              <div class="card-head" style="margin-bottom:8px">
+                <div><h3>账户净值 vs 等权基准</h3><span class="card-sub" id="apChartHoverInfo">移动鼠标查看每日资产、现金与持仓数</span></div>
+                <span class="pill" id="apCostSummaryPill">往返成本 -- · T+7</span>
+              </div>
+              <div class="chart-frame"><canvas id="apEquityChart" width="900" height="310"></canvas></div>
+            </div>
+            <div class="card ap-subcard">
+              <div class="card-head" style="margin-bottom:8px">
+                <div><h3>回撤与资金仓位暴露</h3><span class="card-sub">红线=回撤 · 蓝区=持仓占比</span></div>
+              </div>
+              <div class="chart-frame"><canvas id="apDdChart" width="520" height="310"></canvas></div>
+            </div>
+          </div>
+
+          <div class="card ap-subcard" style="margin-bottom:12px">
+            <div class="card-head" style="margin-bottom:8px">
+              <div><h3>费用拆解 &amp; 各平台真实到手盈亏横向对比</h3><span class="card-sub" id="apFeeBasisSub">按同一套 AI 买卖成交核算各平台交易费 + 价差滑点 + 提现手续费</span></div>
+              <span class="pill pill-warn" id="apSteamWarnPill" style="display:none">Steam 余额不可直接提现</span>
+            </div>
+            <div class="grid-auto-stats" style="margin-bottom:10px" id="apFeeBreakdownGrid">
+              <div class="stat-box"><span>已成交平台手续费</span><b id="apFeeTrade">--</b></div>
+              <div class="stat-box"><span>已成交价差与滑点</span><b id="apFeeSlip">--</b></div>
+              <div class="stat-box"><span>在仓预计变现费</span><b id="apFeeLiq">--</b></div>
+              <div class="stat-box"><span>余额提现手续费</span><b id="apFeeWithdraw">--</b></div>
+              <div class="stat-box"><span>全部费用合计</span><b id="apFeeAllIn">--</b></div>
+              <div class="stat-box"><span>真实提现到手</span><b id="apFeeCashOut">--</b></div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>平台</th><th class="is-num">交易费</th><th class="is-num">提现费</th>
+                    <th class="is-num">全循环成本</th><th class="is-num">交易手续费</th><th class="is-num">滑点成本</th>
+                    <th class="is-num">提现费</th><th class="is-num">全部费用</th><th class="is-num">到手净资产</th><th class="is-num">到手净盈亏</th><th>备注</th>
+                  </tr>
+                </thead>
+                <tbody id="apPlatformCompareBody"><tr><td colspan="11" class="table-empty">运行演练或加载托管账户后展示各平台到手盈亏对比</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="grid-2" style="margin-bottom:12px">
+            <article class="card ap-subcard">
+              <div class="card-head" style="margin-bottom:8px">
+                <div><h3>单饰品盈亏归因排行</h3><span class="card-sub">点击饰品名称跳转总览查看详情</span></div>
+              </div>
+              <div class="table-wrap" style="max-height:320px;overflow-y:auto">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>饰品</th><th class="is-num">笔数</th><th class="is-num">胜率</th>
+                      <th class="is-num">已实现</th><th class="is-num">浮动</th><th class="is-num">总盈亏</th>
+                    </tr>
+                  </thead>
+                  <tbody id="apAttributionBody"><tr><td colspan="6" class="table-empty">点击「启动 AI 自动交易演练」查看各饰品盈亏贡献</td></tr></tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="card ap-subcard">
+              <div class="card-head" style="margin-bottom:8px">
+                <div><h3>AI 每日自动调仓决策日志</h3><span class="card-sub">展示选品依据、买卖执行与观望理由</span></div>
+              </div>
+              <div id="apDecisionLog" class="ap-log-list">
+                <div class="empty-box">暂无调仓日志</div>
+              </div>
+            </article>
+          </div>
+
+          <div class="card ap-subcard" style="margin-bottom:12px">
+            <div class="card-head" style="margin-bottom:8px">
+              <div><h3>当前持仓明细（含 CS2 T+7 解锁倒计时）</h3><span class="card-sub" id="apOpenCountLabel">0 笔持仓</span></div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>饰品</th><th>买入日</th><th>解锁日</th><th>状态</th>
+                    <th class="is-num">数量</th><th class="is-num">买入价</th><th class="is-num">最新价</th>
+                    <th class="is-num">市值</th><th class="is-num">浮动盈亏</th><th class="is-num">买入概率</th>
+                  </tr>
+                </thead>
+                <tbody id="apPositionsBody"><tr><td colspan="10" class="table-empty">当前空仓</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card ap-subcard" style="margin-bottom:12px">
+            <div class="card-head" style="margin-bottom:8px">
+              <div><h3>自动买卖完整成交明细</h3><span class="card-sub" id="apTradesCountLabel">0 笔已平仓交易</span></div>
+            </div>
+            <div class="table-wrap" style="max-height:360px;overflow-y:auto">
+              <table>
+                <thead>
+                  <tr>
+                    <th>饰品</th><th>入场日</th><th>出场日</th><th class="is-num">持有</th>
+                    <th class="is-num">数量</th><th class="is-num">买价</th><th class="is-num">卖价</th>
+                    <th class="is-num">费用</th><th class="is-num">净盈亏</th><th class="is-num">净收益</th><th>原因</th>
+                  </tr>
+                </thead>
+                <tbody id="apTradesBody"><tr><td colspan="11" class="table-empty">暂无已平仓成交</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card ap-subcard" style="margin-bottom:12px">
+            <div class="card-head" style="margin-bottom:8px">
+              <div>
+                <h3>AI 真实交易训练数据档案（永久留存 · 可导出训练）</h3>
+                <span class="card-sub" id="apJournalMeta">严格按真实 SteamDT 市场记录每笔买入/卖出时间、价格、买入分析原因及 17 维特征向量（data/ai_trade_journal.jsonl）</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <select id="apJournalAction" class="ctrl-select" style="height:28px">
+                  <option value="">全部动作</option>
+                  <option value="BUY">仅买入</option>
+                  <option value="SELL">仅卖出 (含盈亏标签)</option>
+                </select>
+                <select id="apJournalMode" class="ctrl-select" style="height:28px">
+                  <option value="">全部模式</option>
+                  <option value="live_autopilot">持续托管实盘</option>
+                  <option value="sim_replay">历史真实演练</option>
+                </select>
+                <button id="apJournalRefreshBtn" class="btn btn-ghost" style="height:28px;padding:0 10px" type="button">刷新档案</button>
+                <a id="apJournalExportCsv" class="btn btn-primary" style="height:28px;padding:0 10px;text-decoration:none" href="/api/autopilot/journal/export?format=csv">导出 CSV 训练集</a>
+                <a id="apJournalExportJsonl" class="btn btn-ghost" style="height:28px;padding:0 10px;text-decoration:none" href="/api/autopilot/journal/export?format=jsonl">导出 JSONL 特征</a>
+              </div>
+            </div>
+            <div class="grid-auto-stats" style="margin-bottom:10px">
+              <div class="stat-box"><span>归档总条数</span><b id="apJTotal">--</b></div>
+              <div class="stat-box"><span>买入记录</span><b id="apJBuys">--</b></div>
+              <div class="stat-box"><span>卖出成对样本 (X,y)</span><b id="apJReady">--</b></div>
+              <div class="stat-box"><span>覆盖饰品数</span><b id="apJItems">--</b></div>
+              <div class="stat-box"><span>记录时间跨度</span><b id="apJRange">--</b></div>
+              <div class="stat-box"><span>归档文件大小</span><b id="apJSize">--</b></div>
+            </div>
+            <div class="table-wrap" style="max-height:380px;overflow-y:auto">
+              <table>
+                <thead>
+                  <tr>
+                    <th>动作</th><th>模式</th><th>信号日 → 成交日</th><th>饰品</th>
+                    <th class="is-num">真实市场价</th><th class="is-num">数量</th><th class="is-num">模型概率</th>
+                    <th>买入分析与原因 / 出场原因</th><th class="is-num">真实盈亏</th><th>训练快照</th>
+                  </tr>
+                </thead>
+                <tbody id="apJournalBody"><tr><td colspan="10" class="table-empty">运行演练或实盘调仓后自动永久归档真实交易与 17 维训练特征</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card ap-subcard">
+            <div class="card-head" style="margin-bottom:8px">
+              <div><h3>模型最新观察池（Top 10 信号）</h3><span class="card-sub">最近一次决策日各饰品综合评分与主驱动</span></div>
+            </div>
+            <div id="apWatchlist" class="quote-grid">
+              <div class="empty-box" style="grid-column:1/-1">运行演练或执行今日调仓后展示模型观察池</div>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <!-- ==================== 9. 误差追踪（2 周滚动保留与闭环自优化） ==================== -->
+      <section class="view-panel" data-view="tracker">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h3>预测曲线 vs 真实走势追踪 &amp; 2 周滚动自优化</h3>
+              <span class="card-sub" id="trackerOptVersion">等待加载追踪数据</span>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button id="trackerRefreshButton" class="btn btn-ghost" type="button">刷新核验</button>
+              <button id="trackerPruneButton" class="btn btn-ghost" type="button">同步 2 周保留库</button>
+              <button id="trackerBackfillButton" class="btn btn-ghost" type="button">近 2 周回填</button>
+              <button id="trackerOptimizeButton" class="btn btn-primary" type="button">运行递归自优化</button>
+            </div>
+          </div>
+          <div class="toolbar-row" style="margin-bottom:12px">
+            <label><span>数据分桶（隔离）</span>
+              <select id="trackerBucket" class="ctrl-select">
+                <option value="real">真实 SteamDT 数据</option>
+                <option value="synthetic">合成样例数据</option>
+                <option value="">全部</option>
+              </select>
+            </label>
+            <label><span>筛选模型</span>
+              <select id="trackerModelSelect" class="ctrl-select">
+                <option value="">全部模型</option>
+                <option value="wyckoff_panel">Wyckoff Panel</option>
+                <option value="direct_ridge">Direct Vol-Scaled Ridge</option>
+                <option value="naive">Naive 基准</option>
+                <option value="hgb_sklearn">HistGradientBoosting</option>
+                <option value="arima">ARIMA</option>
+                <option value="theta">Theta</option>
+                <option value="ma">Moving Average</option>
+              </select>
+            </label>
+            <label><span>保留周期（天）</span><input id="trackerRetentionDays" class="ctrl-input" type="number" min="7" max="90" value="14" style="width:82px" /></label>
+            <label style="flex:1;min-width:220px"><span>曲线对比样本</span><select id="trackerCompareSelect" class="ctrl-select"></select></label>
+          </div>
+          <div id="trackerMessage" class="alert-banner" style="display:none;margin-bottom:12px"></div>
+          <div class="grid-auto-stats" style="margin-bottom:12px">
+            <div class="stat-box"><span>2周保留窗口</span><b id="tkWindow">--</b></div>
+            <div class="stat-box"><span>2周真实K线库</span><b id="tkRealBars">--</b></div>
+            <div class="stat-box"><span>保留预测曲线</span><b id="tkTotalLogged">--</b></div>
+            <div class="stat-box"><span>已到期核验</span><b id="tkMatured">--</b></div>
+            <div class="stat-box"><span>实测点位精度</span><b id="tkMape">--</b></div>
+            <div class="stat-box"><span>基准精度</span><b id="tkRwMape">--</b></div>
+            <div class="stat-box"><span>综合 Edge</span><b id="tkEdge">--</b></div>
+            <div class="stat-box"><span>90% 覆盖率</span><b id="tkCoverage">--</b></div>
+            <div class="stat-box"><span>优化版本</span><b id="tkVersion">--</b></div>
+            <div class="stat-box"><span>方向子模型权重</span><b id="tkDirWeights">LR 45% / HGB 30% / ET 25%</b></div>
+            <div class="stat-box"><span>实盘反哺样本 (T+7)</span><b id="tkTradeFeedback">0 / 20 笔</b></div>
+            <div class="stat-box"><span>防退化验证闸门</span><b id="tkGateStatus">每30m自动检查</b></div>
+          </div>
+          <div class="chart-frame" style="margin-bottom:12px"><canvas id="trackerChart" width="1100" height="300"></canvas></div>
+          <h4 class="sub-head" style="margin-bottom:6px">分模型实测误差排行榜与自适应参数</h4>
+          <div class="table-wrap" style="margin-bottom:12px">
+            <table>
+              <thead>
+                <tr>
+                  <th>模型</th><th class="is-num">核验条数</th><th class="is-num">实测 MAPE</th><th class="is-num">基准 MAPE</th>
+                  <th class="is-num">Edge</th><th class="is-num">t 值</th><th class="is-num">偏差</th>
+                  <th class="is-num">90% 覆盖</th><th class="is-num">权重</th><th class="is-num">收缩</th><th class="is-num">校准 k</th>
+                </tr>
+              </thead>
+              <tbody id="trackerLeaderboard"></tbody>
+            </table>
+          </div>
+          <h4 class="sub-head" style="margin-bottom:6px">分步长误差衰减（T+1 → T+H）</h4>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>步长</th><th class="is-num">样本数</th><th class="is-num">模型 MAPE</th><th class="is-num">基准 MAPE</th><th class="is-num">Edge</th><th class="is-num">偏差</th><th class="is-num">90% 覆盖</th></tr>
+              </thead>
+              <tbody id="trackerStepCurve"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- ==================== 9. 智能体（GPT 与 vn.py） ==================== -->
+      <section class="view-panel" data-view="agents">
+        <div class="grid-2">
+          <article class="card">
+            <div class="card-head">
+              <div><h3>GPT 大模型二次复核</h3><span class="card-sub" id="gptStatus">可选外部复核接口</span></div>
+              <button id="gptForecastButton" class="btn btn-primary" type="button">运行 GPT 复核</button>
+            </div>
+            <div class="signal-row">
+              <div class="signal-pill HOLD" id="gptAction">--</div>
+              <div class="signal-copy">
+                <h4 id="gptSummary">点击运行获取二次研判</h4>
+                <p id="gptThesis">读取本地量化指标、主力阶段与风控计划，不凭空替代数值模型。</p>
+              </div>
+            </div>
+            <ul id="gptDrivers" class="evidence-list"></ul>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <div><h3>vn.py 事件引擎回放</h3><span class="card-sub" id="vnpyStatus">EventEngine · ContractData · Bar/Tick</span></div>
+              <button id="vnpyReplayButton" class="btn btn-primary" type="button">启动回放</button>
+            </div>
+            <div class="grid-auto-stats" style="margin-bottom:10px">
+              <div class="stat-box"><span>合约</span><b id="vnpyContractCount">--</b></div>
+              <div class="stat-box"><span>Bar</span><b id="vnpyBarCount">--</b></div>
+              <div class="stat-box"><span>Tick</span><b id="vnpyTickCount">--</b></div>
+              <div class="stat-box"><span>Plan</span><b id="vnpyPlanCount">--</b></div>
+            </div>
+            <p class="card-sub" id="vnpySummary" style="margin:0 0 8px">未启动事件回放。</p>
+            <div id="vnpyEvents" class="vnpy-events"></div>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <!-- 交易训练快照详情弹窗 -->
+    <div id="journalDetailModal" class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="交易分析与特征快照">
+      <div class="drawer-card" style="width:min(760px,100%)">
+        <div class="card-head">
+          <div><h3 id="jdTitle">买入分析与 17 维特征快照</h3><span class="card-sub" id="jdSubtitle">--</span></div>
+          <button id="closeJdBtn" class="btn btn-ghost btn-icon" type="button">✕</button>
+        </div>
+        <div id="jdContent" style="overflow-y:auto;display:grid;gap:10px"></div>
+      </div>
+    </div>
+
+    <!-- 模型多选弹窗 -->
+    <div id="modelModal" class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="选择预测模型">
+      <div class="drawer-card">
+        <div class="card-head">
+          <div><h3>选择参与分析的预测模型</h3><span class="card-sub">默认已选出真实数据实测最优组合</span></div>
+          <button id="closeModelsBtn" class="btn btn-ghost btn-icon" type="button">✕</button>
+        </div>
+        <div id="modelPicker" class="model-grid-picker"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button id="resetDefaultModelsBtn" class="btn btn-ghost" type="button">恢复推荐组合</button>
+          <button id="applyModelsBtn" class="btn btn-primary" type="button">应用并运行</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="/assets/app.js"></script>
+  </body>
+</html>

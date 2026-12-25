@@ -1,0 +1,27 @@
+services:
+  cs-quant:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cs-quant-pro
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - TZ=Asia/Shanghai
+    # Bound to localhost by default for safety; place Nginx + HTTPS + Basic Auth in front
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      # Persist real SteamDT cache, 14-day retention ledger, paper/autopilot accounts,
+      # trade journal, and closed-loop model_state.json across container rebuilds
+      - ./data:/app/data
+      - ./logs:/app/logs
+    mem_limit: 2g
+    cpus: 2.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

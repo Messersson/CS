@@ -1,0 +1,25 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+__pycache__
+*.pyc
+.pytest_cache
+.venv
+venv
+logs
+external_projects
+.workbuddy
+.workbuddy-ai
+# Keep data mounted as a volume at runtime; never bake keys or huge caches into image layers
+data/steamdt_api_key.txt
+data/steamdt_base_items.json
+data/steamdt_base_probe.json
+data/steamdt_kline
+data/steamdt_hourly
+data/paired_14d_dataset.json
+data/ai_trade_journal*.jsonl
+data/ai_autopilot_account.json
+data/paper_account.json
+data/*.tmp

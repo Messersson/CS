@@ -1,0 +1,30 @@
+# Nginx reverse proxy template for CS QUANT PRO
+# Recommended: enable HTTPS (certbot/Let's Encrypt) + Basic Auth before exposing publicly!
+# Create password file: sudo apt install apache2-utils && sudo htpasswd -c /etc/nginx/.htpasswd_csquant admin
+
+server {
+    listen 80;
+    server_name your-domain.example.com;
+
+    # Uncomment after issuing TLS cert via Certbot:
+    # return 301 https://$host$request_uri;
+
+    auth_basic "CS QUANT PRO";
+    auth_basic_user_file /etc/nginx/.htpasswd_csquant;
+
+    client_max_body_size 4m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Cold /api/forecast or multi-day /api/autopilot/simulate may take 15-60s
+        proxy_connect_timeout 15s;
+        proxy_send_timeout 120s;
+        proxy_read_timeout 120s;
+    }
+}

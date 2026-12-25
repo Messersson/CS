@@ -1,0 +1,25 @@
+[Unit]
+Description=CS QUANT PRO - CS2 Skin Quantitative Forecasting & Autopilot Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/cs-quant
+EnvironmentFile=/opt/cs-quant/.env
+Environment=TZ=Asia/Shanghai
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/cs-quant/.venv/bin/python /opt/cs-quant/run_server.py --host 127.0.0.1 --port 8765
+Restart=always
+RestartSec=5
+MemoryMax=2G
+TimeoutStopSec=15
+
+# Basic systemd hardening
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
