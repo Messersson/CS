@@ -1909,3 +1909,50 @@ tbody tr:hover td {
   line-height: 1.55;
   color: var(--muted);
 }
+
+/* ---- Autopilot Asset Split (Cash vs Inventory Skins) ---- */
+
+.ap-asset-split {
+  margin: 6px 0 4px;
+}
+
+.ap-split-bar {
+  display: flex;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-3);
+  margin-bottom: 5px;
+}
+
+.ap-bar-cash {
+  display: block;
+  height: 100%;
+  background: #3b82f6;
+}
+
+.ap-bar-inv {
+  display: block;
+  height: 100%;
+  background: #f59e0b;
+}
+
+.ap-split-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.ap-split-legend span {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ap-split-legend b {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-weight: 600;
+}

@@ -2305,11 +2305,22 @@ function renderAutopilot(ap, mode = "sim") {
   }
 
   // KPI Tiles
+  const cashVal = Number(s.cash ?? 0);
+  const invVal = s.market_value != null
+    ? Number(s.market_value)
+    : Math.max(0, Number(s.final_equity ?? 0) - cashVal);
+  const grossTotal = Math.max(cashVal + invVal, 1e-6);
+  const cashPct = Math.max(0, Math.min(100, (cashVal / grossTotal) * 100));
+  const invPct = Math.max(0, Math.min(100, (invVal / grossTotal) * 100));
   byId("apWindowLabel").textContent = `${s.trading_days ?? 0} 天 · ${useCashOut ? "提现到手" : "场内账面"}`;
   byId("apFinalEquity").textContent = money(shownEquity);
+  if (byId("apCashBar")) byId("apCashBar").style.width = `${cashPct.toFixed(1)}%`;
+  if (byId("apInvBar")) byId("apInvBar").style.width = `${invPct.toFixed(1)}%`;
+  if (byId("apCashAsset")) byId("apCashAsset").textContent = `${money(cashVal)} (${cashPct.toFixed(1)}%)`;
+  if (byId("apInvAsset")) byId("apInvAsset").textContent = `${money(invVal)} (${invPct.toFixed(1)}%)`;
   byId("apEquityFoot").textContent = useCashOut
-    ? `场内 ${money(s.final_equity)} · 提现费 ${money(s.withdraw_fee)}`
-    : `初始 ${money(s.initial_capital)} · 可用现金 ${money(s.cash)}`;
+    ? `初始 ${money(s.initial_capital)} · 场内 ${money(s.final_equity)} · 提现费 ${money(s.withdraw_fee)}`
+    : `初始 ${money(s.initial_capital)}`;
 
   const pnlEl = byId("apNetPnl");
   pnlEl.textContent = `${shownPnl >= 0 ? "+" : ""}${money(shownPnl)}`;

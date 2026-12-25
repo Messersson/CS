@@ -714,7 +714,17 @@
             <div class="kpi-tile" id="apTileEquity">
               <div class="kpi-label"><span>账户总资产</span><span id="apWindowLabel">--</span></div>
               <div class="kpi-value" id="apFinalEquity">--</div>
-              <div class="kpi-foot" id="apEquityFoot">初始 -- · 现金 --</div>
+              <div class="ap-asset-split">
+                <div class="ap-split-bar">
+                  <i id="apCashBar" class="ap-bar-cash" style="width:100%"></i>
+                  <i id="apInvBar" class="ap-bar-inv" style="width:0%"></i>
+                </div>
+                <div class="ap-split-legend">
+                  <span>现金资产 <b id="apCashAsset">--</b></span>
+                  <span>仓库饰品 <b id="apInvAsset">--</b></span>
+                </div>
+              </div>
+              <div class="kpi-foot" id="apEquityFoot">初始 --</div>
             </div>
             <div class="kpi-tile" id="apTilePnl">
               <div class="kpi-label"><span>扣费净盈亏</span><span id="apReturnBadge">--</span></div>
