@@ -2372,6 +2372,8 @@ function wireEvents() {
     searchFullCatalogUI(byId("itemSearch")?.value.trim() || "");
   });
   byId("catalogPopoverClose")?.addEventListener("click", hideCatalogPopover);
+  byId("sysCheckUpdateBtn")?.addEventListener("click", checkSystemUpdate);
+  byId("sysApplyUpdateBtn")?.addEventListener("click", applySystemUpdate);
   document.addEventListener("click", (e) => {
     const pop = byId("catalogPopover");
     const wrap = e.target?.closest?.(".catalog-search-wrap");
@@ -2668,6 +2670,110 @@ async function pullCatalogItemUI(itemId, btnEl) {
   }
 }
 
+function showSysNotice(text, tone = "") {
+  const el = byId("sysUpdateNotice");
+  if (!el) return;
+  if (!text) {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  el.className = `sys-update-notice${tone ? ` is-${tone}` : ""}`;
+  el.innerHTML = `<span>${escapeHtml(text)}</span><button type="button" class="btn btn-ghost" style="height:22px;padding:0 8px;font-size:10.5px" id="sysNoticeCloseBtn">关闭</button>`;
+  byId("sysNoticeCloseBtn")?.addEventListener("click", () => { el.hidden = true; });
+}
+
+async function loadSystemVersion() {
+  try {
+    const info = await fetchJson("/api/system/version");
+    const pill = byId("sysVersionPill");
+    if (pill && info?.current_version) {
+      pill.textContent = `当前版本 v${info.current_version}`;
+      pill.title = `本地提交 ${info.local_commit || "--"} · 分支 ${info.branch || "main"}${info.dirty ? "（有未提交改动）" : ""}`;
+    }
+    const repoLink = byId("sysRepoLink");
+    if (repoLink && info?.repo_url) repoLink.href = info.repo_url;
+  } catch (_) {}
+}
+
+async function checkSystemUpdate() {
+  const chkBtn = byId("sysCheckUpdateBtn");
+  const updBtn = byId("sysApplyUpdateBtn");
+  if (chkBtn) {
+    chkBtn.disabled = true;
+    chkBtn.textContent = "检查中...";
+  }
+  try {
+    const d = await fetchJson("/api/system/check-update");
+    const pill = byId("sysVersionPill");
+    if (pill && d.current_version) pill.textContent = `当前版本 v${d.current_version}`;
+    if (d.has_update) {
+      if (updBtn) {
+        updBtn.disabled = false;
+        updBtn.classList.add("is-ready");
+        updBtn.textContent = d.latest_tag ? `立即更新 (${d.latest_tag})` : "立即更新";
+      }
+      showSysNotice(d.message || "发现新版本，可点击「立即更新」", "update");
+    } else {
+      if (updBtn) {
+        updBtn.disabled = true;
+        updBtn.classList.remove("is-ready");
+        updBtn.textContent = "立即更新";
+      }
+      showSysNotice(d.message || `当前已是最新版本 v${d.current_version}`, d.status === "unreachable" ? "warn" : "ok");
+    }
+  } catch (err) {
+    showSysNotice(`检查更新失败：${err.message || err}`, "warn");
+  } finally {
+    if (chkBtn) {
+      chkBtn.disabled = false;
+      chkBtn.textContent = "检查更新";
+    }
+  }
+}
+
+async function waitForServerBackOnline(prevVer) {
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    try {
+      const h = await fetchJson("/api/health");
+      if (h?.ok) {
+        showSysNotice(`更新成功，服务已恢复运行（v${h.version || prevVer}），正在刷新页面...`, "ok");
+        setTimeout(() => location.reload(), 600);
+        return;
+      }
+    } catch (_) {}
+  }
+  showSysNotice("更新已拉取完成，请手动刷新页面确认服务状态。", "warn");
+}
+
+async function applySystemUpdate() {
+  const updBtn = byId("sysApplyUpdateBtn");
+  if (!updBtn || updBtn.disabled) return;
+  updBtn.disabled = true;
+  updBtn.textContent = "更新中...";
+  showSysNotice("正在从 GitHub 拉取更新并准备平滑重启...", "update");
+  try {
+    const { ok, data } = await postJson("/api/system/update", { restart: true });
+    if (ok && data?.updated) {
+      showSysNotice(data.message || "更新成功，正在重启服务...", "ok");
+      await waitForServerBackOnline(data.current_version);
+    } else if (ok) {
+      updBtn.classList.remove("is-ready");
+      updBtn.textContent = "立即更新";
+      showSysNotice(data.message || "当前已是最新版本", "ok");
+    } else {
+      updBtn.disabled = false;
+      updBtn.textContent = "立即更新";
+      showSysNotice(data.message || "更新失败", "warn");
+    }
+  } catch (err) {
+    updBtn.disabled = false;
+    updBtn.textContent = "立即更新";
+    showSysNotice(`更新失败：${err.message || err}`, "warn");
+  }
+}
+
 async function init() {
   applyTheme(state.theme);
   updateLangButton();
@@ -2692,6 +2798,7 @@ async function init() {
     renderItems();
     renderModelPicker();
     refreshRealPoolBadge();
+    loadSystemVersion();
     await runForecast();
   } catch (err) {
     setStatus("连接失败");

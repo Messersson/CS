@@ -486,6 +486,107 @@ body {
   color: var(--ink-2);
 }
 
+.sys-ver-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ver-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  font-family: var(--font-sans);
+  transition: all var(--dur) var(--ease);
+}
+
+.ver-pill-check {
+  border-color: rgba(25, 195, 125, 0.4);
+  background: rgba(25, 195, 125, 0.12);
+  color: var(--down);
+  cursor: pointer;
+}
+
+.ver-pill-check:hover:not(:disabled) {
+  background: rgba(25, 195, 125, 0.22);
+  border-color: rgba(25, 195, 125, 0.65);
+}
+
+.ver-pill-update {
+  cursor: pointer;
+  color: var(--muted);
+  background: var(--surface-2);
+}
+
+.ver-pill-update:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.ver-pill-update.is-ready {
+  border-color: rgba(59, 130, 246, 0.6);
+  background: var(--brand);
+  color: #fff;
+  opacity: 1;
+}
+
+.ver-pill-update.is-ready:hover:not(:disabled) {
+  background: var(--brand-hover);
+}
+
+.ver-pill-repo {
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.ver-pill-repo:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.sys-update-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 18px;
+  font-size: 11.5px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-2);
+}
+
+.sys-update-notice[hidden] {
+  display: none;
+}
+
+.sys-update-notice.is-ok {
+  background: var(--down-soft);
+  color: var(--down);
+}
+
+.sys-update-notice.is-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.sys-update-notice.is-update {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
 .status-dot::before {
   content: "";
   width: 7px;

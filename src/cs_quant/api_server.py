@@ -12,6 +12,7 @@ from .costs import DEFAULT_COST_MODEL, CostModel, describe_cost_presets, get_cos
 from .gpt_forecast import GPTForecastError, gpt_forecast_item
 from .data import group_by_item, load_market_data
 from . import __version__
+from .updater import apply_update, check_for_updates, get_local_version_info
 from .ai_autopilot import (
     build_autopilot_snapshot,
     load_autopilot_account,
@@ -150,6 +151,10 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         try:
             if parsed.path == "/api/health":
                 self._send_json({"ok": True, "service": "cs-skin-quant", "version": __version__})
+            elif parsed.path == "/api/system/version":
+                self._send_json(get_local_version_info())
+            elif parsed.path == "/api/system/check-update":
+                self._send_json(check_for_updates())
             elif parsed.path == "/api/items":
                 self._handle_items(parsed.query)
             elif parsed.path == "/api/items/search":
@@ -260,6 +265,9 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/data/sync-now":
                 include_hourly = bool(body.get("include_hourly", True))
                 self._send_json({"ok": True, "sync": trigger_sync_async(include_hourly=include_hourly)})
+            elif parsed.path == "/api/system/update":
+                res = apply_update(restart=bool(body.get("restart", True)))
+                self._send_json(res, status=200 if res.get("ok") else 400)
             elif parsed.path == "/api/paper/mark-to-market":
                 # 只按服务器端真实行情重估；忽略前端传入的任何价格/日期
                 prices, _quote_date = _latest_real_quotes()

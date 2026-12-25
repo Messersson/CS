@@ -79,9 +79,16 @@
         <span class="pill" id="dataSourcePill">数据源：加载中</span>
         <span class="pill" id="costPill">往返成本 -- · T+7</span>
         <span class="pill pill-brand" id="optVersionPill">闭环校准 v--</span>
+        <span class="sys-ver-group" aria-label="版本与更新">
+          <span class="ver-pill" id="sysVersionPill">当前版本 v--</span>
+          <button type="button" class="ver-pill ver-pill-check" id="sysCheckUpdateBtn">检查更新</button>
+          <button type="button" class="ver-pill ver-pill-update" id="sysApplyUpdateBtn" disabled>立即更新</button>
+          <a class="ver-pill ver-pill-repo" id="sysRepoLink" href="https://github.com/Messersson/CS" target="_blank" rel="noopener">GitHub 仓库</a>
+        </span>
         <span class="status-dot" id="statusText">初始化</span>
       </div>
     </div>
+    <div id="sysUpdateNotice" class="sys-update-notice" hidden></div>
 
     <main class="shell-main">
       <!-- ==================== 1. 总览（10秒决策驾驶舱） ==================== -->
