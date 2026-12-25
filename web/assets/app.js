@@ -1791,7 +1791,7 @@ function populateLlmModelOptions(models, preferred = "") {
   if (dl) dl.innerHTML = (models || []).map((m) => `<option value="${escapeHtml(m)}"></option>`).join("");
   if (sel) {
     if (models && models.length) {
-      sel.style.display = "block";
+      sel.style.display = "";
       sel.innerHTML = `<option value="">从已获取的 ${models.length} 个模型中选择...</option>` + models.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join("");
       if (preferred && models.includes(preferred)) sel.value = preferred;
     } else {

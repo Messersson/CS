@@ -1703,7 +1703,7 @@ tbody tr:hover td {
   border-radius: var(--r-md);
   border: 1px solid var(--line);
   background: var(--surface-2);
-  color: var(--text);
+  color: var(--ink);
   cursor: pointer;
   transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease), transform var(--dur) var(--ease);
 }
@@ -1782,7 +1782,7 @@ tbody tr:hover td {
 }
 
 .llm-back-link:hover {
-  color: var(--text);
+  color: var(--ink);
 }
 
 .llm-form-fields {
@@ -1799,7 +1799,14 @@ tbody tr:hover td {
 .llm-field > span {
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--text);
+  color: var(--ink);
+}
+
+.llm-model-select {
+  width: 100%;
+  height: 34px;
+  line-height: 32px;
+  margin-top: 6px;
 }
 
 .llm-field-hint {
