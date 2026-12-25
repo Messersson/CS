@@ -202,6 +202,8 @@ def check_for_updates() -> dict[str, Any]:
     else:
         utype = "none"
         msg = f"当前已是最新版本 v{cur_ver}"
+    if has_update and local.get("dirty"):
+        msg += "（注意：本地有未提交修改，更新前请先提交或暂存）"
 
     return {
         **local,
@@ -223,6 +225,13 @@ def _schedule_process_restart(delay_sec: float = 1.2) -> None:
     def _do_restart() -> None:
         time.sleep(delay_sec)
         try:
+            if os.name == "nt":
+                subprocess.Popen(
+                    [sys.executable, *sys.argv],
+                    cwd=str(ROOT_DIR),
+                    close_fds=True,
+                )
+                os._exit(0)
             os.execv(sys.executable, [sys.executable, *sys.argv])
         except OSError:
             os._exit(0)
