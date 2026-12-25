@@ -21,11 +21,14 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from concurrent.futures import ThreadPoolExecutor
 from . import __version__
 from .config import ROOT_DIR
 
 DEFAULT_REPO_URL = "https://github.com/Messersson/CS"
 GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/Messersson/CS/releases/latest"
+GITHUB_TAGS_API = "https://api.github.com/repos/Messersson/CS/tags?per_page=20"
+GITHUB_MAIN_COMMIT_API = "https://api.github.com/repos/Messersson/CS/commits/main"
 
 
 def _now_iso() -> str:
@@ -100,34 +103,60 @@ def get_local_version_info() -> dict[str, Any]:
     }
 
 
-def _fetch_latest_release() -> dict[str, Any] | None:
+def _github_get_json(url: str, timeout: int = 8) -> Any | None:
     req = Request(
-        GITHUB_LATEST_RELEASE_API,
+        url,
         headers={
             "Accept": "application/vnd.github+json",
             "User-Agent": f"cs-skin-quant/{_read_version_file()}",
         },
     )
     try:
-        with urlopen(req, timeout=8) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-        if isinstance(data, dict) and data.get("tag_name"):
-            return {
-                "tag_name": str(data["tag_name"]),
-                "name": str(data.get("name") or data["tag_name"]),
-                "body": str(data.get("body") or "")[:800],
-                "html_url": str(data.get("html_url") or DEFAULT_REPO_URL),
-                "published_at": str(data.get("published_at") or ""),
-            }
+        with urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
     except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError):
         return None
+
+
+def _fetch_latest_release() -> dict[str, Any] | None:
+    data = _github_get_json(GITHUB_LATEST_RELEASE_API, timeout=7)
+    if isinstance(data, dict) and data.get("tag_name"):
+        return {
+            "tag_name": str(data["tag_name"]),
+            "name": str(data.get("name") or data["tag_name"]),
+            "body": str(data.get("body") or "")[:800],
+            "html_url": str(data.get("html_url") or DEFAULT_REPO_URL),
+            "published_at": str(data.get("published_at") or ""),
+        }
     return None
 
 
+def _fetch_remote_refs_api() -> tuple[bool, str, list[str]]:
+    """通过 GitHub REST API 获取远端 main 最新提交与 tags（作为 git ls-remote 超时兜底）。"""
+    commit_data = _github_get_json(GITHUB_MAIN_COMMIT_API, timeout=7)
+    tags_data = _github_get_json(GITHUB_TAGS_API, timeout=7)
+    sha = str(commit_data.get("sha") or "") if isinstance(commit_data, dict) else ""
+    tags: list[str] = []
+    if isinstance(tags_data, list):
+        for row in tags_data:
+            if isinstance(row, dict) and str(row.get("name") or "").startswith("v"):
+                tags.append(str(row["name"]))
+    return bool(sha or tags), sha, tags
+
+
+def _friendly_net_error(raw: str) -> str:
+    s = str(raw or "")
+    if "timed out" in s.lower() or "timeout" in s.lower():
+        return "GitHub 连接超时（网络抖动，请稍后重试或检查代理）"
+    if "reset" in s.lower() or "could not connect" in s.lower() or "unable to access" in s.lower():
+        return "GitHub 直连被重置或暂时不可达（请稍后重试或检查代理）"
+    return "网络不可达，请稍后重试"
+
+
 def _ls_remote_refs() -> tuple[bool, str, list[str], str]:
-    rc, out, err = _git(["ls-remote", "origin", "refs/heads/main", "refs/tags/v*"], timeout=12)
+    rc, out, err = _git(["ls-remote", "origin", "refs/heads/main", "refs/tags/v*"], timeout=10)
     if rc != 0:
-        return False, "", [], err or "无法连接远端仓库"
+        return False, "", [], _friendly_net_error(err)
     remote_main = ""
     tags: list[str] = []
     for line in out.splitlines():
@@ -148,8 +177,21 @@ def check_for_updates() -> dict[str, Any]:
     cur_sem = _parse_semver(cur_ver) or (0, 0, 0)
     local_full = local["local_commit_full"]
 
-    release = _fetch_latest_release()
-    ls_ok, remote_main_full, remote_tags, ls_err = _ls_remote_refs()
+    # 并行请求 Release 与 git ls-remote，避免串行等待叠加到 20s+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fut_rel = pool.submit(_fetch_latest_release)
+        fut_ls = pool.submit(_ls_remote_refs)
+        release = fut_rel.result()
+        ls_ok, remote_main_full, remote_tags, ls_err = fut_ls.result()
+
+    # 若 git ls-remote 临时超时，自动回退 GitHub REST API 查询 main 提交与 tags
+    if not ls_ok:
+        api_ok, api_sha, api_tags = _fetch_remote_refs_api()
+        if api_ok:
+            ls_ok = True
+            remote_main_full = api_sha
+            remote_tags = api_tags
+            ls_err = ""
 
     if release is None and not ls_ok:
         return {
@@ -160,7 +202,7 @@ def check_for_updates() -> dict[str, Any]:
             "latest_version": cur_ver,
             "remote_commit": "",
             "update_type": "none",
-            "message": f"暂时无法连接 GitHub 检查更新（{ls_err or '网络超时或不可达'}）",
+            "message": f"暂时无法连接 GitHub 检查更新：{ls_err or '网络超时或不可达'}",
         }
 
     # 计算最新远端版本号（优先 Release，其次 Tag）
@@ -261,7 +303,7 @@ def apply_update(*, restart: bool = True) -> dict[str, Any]:
         return {
             "ok": False,
             "updated": False,
-            "message": f"拉取远端更新失败：{err_f or '无法连接 GitHub'}",
+            "message": f"拉取远端更新失败：{_friendly_net_error(err_f)}",
             **local,
         }
 

@@ -19,6 +19,7 @@ def test_get_local_version_info_fields() -> None:
 def test_check_for_updates_unreachable(monkeypatch) -> None:
     monkeypatch.setattr(updater, "_fetch_latest_release", lambda: None)
     monkeypatch.setattr(updater, "_ls_remote_refs", lambda: (False, "", [], "timeout"))
+    monkeypatch.setattr(updater, "_fetch_remote_refs_api", lambda: (False, "", []))
     res = updater.check_for_updates()
     assert res["status"] == "unreachable"
     assert res["has_update"] is False
