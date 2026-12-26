@@ -36,6 +36,13 @@ data/real_accounts.json
 data/paper_account.json
 data/optimizer_history.jsonl
 data/model_state.json
+data/calibration_state.json
+data/direction_predictions.jsonl
+data/model_experiments.jsonl
+data/*.sqlite3
+data/*.sqlite3-wal
+data/*.sqlite3-shm
+data/*.serve.lock
 data/*.tmp
 
 # Python / OS / IDE / Logs

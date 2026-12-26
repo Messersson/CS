@@ -37,7 +37,13 @@ from .ai_autopilot import (
 )
 from .market_boards import evaluate_board_forecasts
 from .market_overview import fetch_broad_market_index, get_market_overview
-from .platform_compare import analyze_platform_quotes, compare_item_platforms, fetch_batch_platform_quotes
+from .platform_compare import (
+    analyze_platform_quotes,
+    compare_item_platforms,
+    fetch_batch_platform_quotes,
+    get_cached_platform_quotes,
+)
+from .arbitrage import build_item_arbitrage, screen_arbitrage
 from .real_desk import (
     add_manual_holding,
     build_real_desk_snapshot,
@@ -126,6 +132,37 @@ def _json_bytes(payload: object) -> bytes:
     return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
 
 
+def _q_float(params: dict[str, list[str]], name: str, default: float | None) -> float | None:
+    if name not in params or not params.get(name):
+        return default
+    try:
+        return float(params[name][0])
+    except (TypeError, ValueError):
+        return default
+
+
+def _q_int(params: dict[str, list[str]], name: str, default: int) -> int:
+    value = _q_float(params, name, float(default))
+    try:
+        return int(value) if value is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _q_bool(params: dict[str, list[str]], name: str, default: bool = False) -> bool:
+    if name not in params or not params.get(name):
+        return default
+    return str(params[name][0]).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _q_list(params: dict[str, list[str]], name: str) -> list[str]:
+    raw = unquote(params.get(name, [""])[0] or "").strip()
+    if not raw:
+        return []
+    # 兼容英文逗号与中文逗号
+    return [part.strip() for part in raw.replace("，", ",").split(",") if part.strip()]
+
+
 def _cost_model_from(params: dict[str, list[str]]) -> CostModel:
     """允许前端/调用方通过 platform 预设或显式参数覆盖成本假设。
 
@@ -202,6 +239,12 @@ def _autopilot_cfg_from_body(body: dict[str, object]) -> dict[str, object]:
         "max_drawdown_limit",
         "sizing_mode",
         "diversify_tiers",
+        "cost_stress_check",
+        "max_category_weight",
+        "max_pair_correlation",
+        "dd_throttle_start",
+        "capacity_check",
+        "max_liquidity_participation",
     )
     out: dict[str, object] = {}
     for k in keys:
@@ -270,6 +313,27 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
+            elif parsed.path == "/api/real-desk/reconcile/template":
+                from .execution_reconcile import reconcile_csv_template
+
+                self._send_json({"ok": True, "template": reconcile_csv_template()})
+            elif parsed.path == "/api/calibration/monitor":
+                params = parse_qs(parsed.query)
+                window_days = max(7, min(365, int(params.get("window_days", ["90"])[0])))
+                exp_limit = max(1, min(50, int(params.get("limit", ["12"])[0])))
+                from .calibration_registry import summarize_calibration_state
+                from .model_monitor import evaluate_direction_monitor, list_experiments
+
+                grouped_live, _ = load_real_kline_dataset()
+                monitor = evaluate_direction_monitor(grouped=grouped_live, window_days=window_days)
+                self._send_json(
+                    {
+                        "ok": True,
+                        "monitor": monitor,
+                        "experiments": list_experiments(limit=exp_limit),
+                        "calibrator": summarize_calibration_state(),
+                    }
+                )
             elif parsed.path == "/api/autopilot/journal":
                 params = parse_qs(parsed.query)
                 action = params.get("action", [""])[0].strip() or None
@@ -347,6 +411,56 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 except (TypeError, ValueError):
                     exp_r = 0.0
                 self._send_json({"compare": compare_item_platforms(item, expected_return=exp_r, refresh=ref)})
+            elif parsed.path == "/api/market/arbitrage":
+                params = parse_qs(parsed.query)
+                raw_items = unquote(params.get("items", [""])[0]).strip()
+                item_list = [x.strip() for x in raw_items.split(",") if x.strip()][:200]
+                refresh = _q_bool(params, "refresh", False)
+                if item_list:
+                    quotes_map = fetch_batch_platform_quotes(item_list, refresh=refresh)
+                else:
+                    quotes_map = get_cached_platform_quotes()
+                try:
+                    grouped_real, _ = load_real_kline_dataset()
+                except Exception:
+                    grouped_real = {}
+                max_age = _q_float(params, "max_age_minutes", None) if "max_age_minutes" in params else None
+                result = screen_arbitrage(
+                    quotes_map,
+                    grouped_real,
+                    min_profit=float(_q_float(params, "min_profit", 0.0) or 0.0),
+                    min_roi=float(_q_float(params, "min_roi", 0.0) or 0.0),
+                    liquidity=_q_list(params, "liquidity") or None,
+                    buy_platforms=_q_list(params, "buy_platforms") or None,
+                    sell_platforms=_q_list(params, "sell_platforms") or None,
+                    limit=_q_int(params, "limit", 50),
+                    include_steam=_q_bool(params, "include_steam", False),
+                    lock_days=_q_int(params, "lock_days", 7),
+                    lookback_days=_q_int(params, "lookback_days", 90),
+                    max_age_minutes=max_age,
+                    sort_by=params.get("sort_by", ["profit"])[0],
+                )
+                self._send_json({"arbitrage": result})
+            elif parsed.path == "/api/market/arbitrage/item":
+                params = parse_qs(parsed.query)
+                item = unquote(params.get("item", [""])[0]).strip()
+                if not item:
+                    raise ValueError("item parameter is required")
+                ref = _q_bool(params, "refresh", False)
+                quotes_map = fetch_batch_platform_quotes([item], refresh=ref)
+                try:
+                    grouped_real, _ = load_real_kline_dataset()
+                except Exception:
+                    grouped_real = {}
+                result = build_item_arbitrage(
+                    item,
+                    quotes_map.get(item, []),
+                    records=grouped_real.get(item),
+                    lock_days=_q_int(params, "lock_days", 7),
+                    lookback_days=_q_int(params, "lookback_days", 90),
+                    include_steam=_q_bool(params, "include_steam", False),
+                )
+                self._send_json({"arbitrage": result})
             elif parsed.path == "/api/steamdt/config":
                 self._send_json({"ok": True, "steamdt": get_steamdt_key_status()})
             elif parsed.path == "/api/market/buy-ranking":
@@ -458,6 +572,36 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/real-desk/holdings/import":
                 snap = import_holdings_csv(str(body.get("csv_text") or ""))
                 self._send_json({"ok": True, "imported_count": snap.get("imported_count", 0), "desk": snap})
+            elif parsed.path == "/api/real-desk/reconcile":
+                from .execution_reconcile import reconcile_real_account
+                from .real_desk import load_real_accounts
+
+                csv_text = str(body.get("csv") or body.get("csv_text") or "")
+                if not csv_text.strip():
+                    raise ValueError(
+                        "缺少平台成交 CSV 内容（字段：date,platform,action,item_id,qty,price,fee,order_id）"
+                    )
+                report = reconcile_real_account(load_real_accounts(), csv_text)
+                self._send_json({"ok": True, "reconcile": report})
+            elif parsed.path == "/api/real-desk/broker-import":
+                from .broker_import import import_broker_fills
+
+                csv_text = str(body.get("csv") or body.get("csv_text") or "")
+                if not csv_text.strip():
+                    raise ValueError(
+                        "缺少平台成交 CSV 内容（字段：date,platform,action,item_id,qty,price,fee,order_id）"
+                    )
+                result = import_broker_fills(
+                    csv_text,
+                    apply=bool(body.get("apply", False)),
+                    update_balances=bool(body.get("update_balances", True)),
+                    allow_negative_balance=bool(body.get("allow_negative_balance", False)),
+                    allow_duplicates=bool(body.get("allow_duplicates", False)),
+                )
+                payload: dict[str, object] = {"ok": bool(result.get("ok")), "broker_import": result}
+                if result.get("applied"):
+                    payload["desk"] = build_real_desk_snapshot()
+                self._send_json(payload, status=200 if result.get("ok") else 400)
             elif parsed.path == "/api/real-desk/holdings/sell":
                 self._send_json(
                     {
@@ -684,8 +828,11 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         threshold = max(0.0, min(0.35, float(params.get("threshold", [0.08])[0])))
         focus = params.get("focus", ["all"])[0].strip().lower() or "all"
         grouped_real, _ = load_real_kline_dataset()
+        latest_date = max((recs[-1].date for recs in grouped_real.values() if recs), default=None)
         rows: list[dict[str, object]] = []
         for item_id, recs in sorted(grouped_real.items()):
+            if not recs or (latest_date is not None and recs[-1].date != latest_date):
+                continue  # 停更标的不得参与当日方向扫描
             px = float(recs[-1].price)
             if not item_matches_focus(item_id, px, focus):
                 continue

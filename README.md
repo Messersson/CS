@@ -6,6 +6,112 @@
 > 在随机漫步型行情上，绝大多数时序模型都跑不赢「明天等于今天」；再加上饰品约 2.5% 手续费与滑点构成的 **4.9% 往返成本**，绝大多数看似为正的预测其实是亏的。
 > 系统的设计目标不是「多给信号」，而是**只在扣完成本、且样本外确实跑赢随机漫步时才允许给出方向性结论**。
 
+## 执行与成本口径（v1.18.0 起，务必先读）
+
+- **成交价**：回测与实盘托管的买入信号都在 t 日收盘后生成，成交必须落在 **t+1 日收盘价**（`exec_price_basis="next_bar_close"`）。不再使用 `open`：SteamDT 日线 `open` 实测 99.08% 等于前一日收盘（小时线日开盘 90/90 同理），用它等价于按信号当日收盘价成交（同 bar 偏差）。
+- **实盘托管挂单（买卖双向）**：`POST /api/autopilot/step` 首次调用只生成 `pending_buys`（待成交买单），要等行情推进到下一根真实日线后再次 step 才按新收盘价成交；卖出侧（止盈/止损/最长持有/熔断/模型卖出）自 v1.20.0 起同样只写入 `pending_sells`，次日再按新 bar 收盘价成交。熔断触发时自动撤单；挂单占用资金计入现金约束；快照、决策日志与「AI 托管 → 待成交挂单」表格会显示待成交数量与触发原因。
+- **成本硬门槛**：所有仓位模式都要求扣当前成本后 `net_ret > 0`；默认 `cost_stress_check=true`，候选还必须在「手续费 + 双边半价差 0.8% + 双边滑点 0.4%」的保守口径下净收益为正（BUFF 即约 4.9% 往返）。通不过就观望，并在决策日志说明「未过成本门槛」。如只想按 `fee_only` 口径做研究，可在 `/api/autopilot/simulate` 传 `cost_stress_check=false`（会明显放宽门槛，不应作为实盘依据）。
+- **闭环优化只吃实时前瞻样本**：`record_forecast_run(origin="live")` 才是证据；`backfill_ledger_from_records` 写入的记录标记 `backfill`，只用于误差展示。单模型实时到期样本不足 20 条时，`run_optimization_cycle` 返回 `evidence_status="insufficient_live_evidence"` 并保留上一版参数；旧版无 `origin` 的记录按 `legacy` 处理。
+- **统计口径**：误差追踪的 `edge_t_stat` 按 `as_of_date` 聚类计算（旧算法保留为 `edge_t_stat_naive`，并给出 `independent_dates`），同日横截面多标的与相邻切点不再冒充独立样本。
+- **停更标的**：最后日期不是最新交易日的标的不会进入五大榜单、买入排行与方向扫描。
+
+## 收益口径、概率校准与实时采集骨架（v1.20.0 起）
+
+- **入金/出金是外部资金流**：`deposit_to_autopilot` / `withdraw_from_autopilot` 不再修改 `initial_capital`，而是写入账户 `daily_flows` 并让等权基准同步增减（`_adjust_bench_for_flow`）。`summary.total_return`、`benchmark_return`、`max_drawdown`、`Sharpe/Sortino/CAGR` 均为**时间加权（TWR）口径**，`net_pnl = final_equity − initial_capital − net_external_flows`；`cash_out_pnl/return` 以 `capital_base = initial_capital + net_external_flows` 为基数；新增字段 `net_external_flows / capital_contributed / twr_index`。无资金流账户的数值与旧口径完全一致。
+- **方向概率校准**：`src/cs_quant/probability_calibration.py` 实现 Platt scaling 与 Isotonic regression，用 Brier / ECE 评估，按时间切分 60% 拟合 / 40% 校验，只有校验集 Brier 确实改善才启用（否则 `method="none"`）。`ai_autopilot` 与 `direction_model` 均把最后 20% 时间样本留作校准集（基础模型只用前 80% 训练），输出附 `p_up_raw / calibration_method / calibration{brier_raw,brier_cal,ece_raw,ece_cal,n}` 供审计；只有当 `calibration_method` 为 `platt`/`isotonic` 时 `p_up` 才是校准概率。**当时真实数据实测**：校准集内部出现显著状态切换（拟合段上涨占比 26.7% vs 最近校验段 68.8%），Platt/Isotonic 的 holdout Brier 0.419 远差于原始 0.260，闸门返回 `none` 并保留原始分（详见 `docs/第二批整改_v1.20.0.md` §3）。**v1.23.0 起已升级为滚动时间外样本 + 市场状态分层校准，真实数据上 `platt_regime` 通过闸门（Brier 0.2539→0.2311），见下文「容量约束、状态分层校准与模型治理」**。前端「托管观望列表」`P=` 悬停可见原始分、校准方法与市场状态。
+- **实时采集第一版（SQLite PIT）**：新增独立采集包 `src/cs_quant/collector/`，**不随 API 服务自动启动**，需显式运行：
+
+```powershell
+$env:PYTHONPATH="src"
+python -m cs_quant.collector init
+python -m cs_quant.collector migrate    # 幂等迁入现有 JSON 缓存：45,951 目录 / 701 日线标的 / 1,513,959 小时线
+python -m cs_quant.collector status
+python -m cs_quant.collector collect-daily --limit 200
+python -m cs_quant.collector collect-quotes --items "AK-47 | Redline (Field-Tested)" --mode single
+```
+
+  - 数据库默认 `data/market.sqlite3`（WAL）；表：`catalog_snapshot / items / kline_daily / kline_hourly / quotes_pit / quotes_latest / coverage / api_budget / collector_runs`。
+  - 日线只追加并带 `is_final`（严格早于 UTC+8 当日才为终值）；报价仅在价格/数量变化时追加 `quotes_pit` 并更新 `quotes_latest`，支持 `quotes_as_of(...)` 任意时点回放；目录快照记录下架标的（`mark_delisted`），为后续修复幸存者偏差打底。
+  - 令牌桶按官方限额约 70% 设置：kline 84/分、price_single 42/分、price_batch 1/分、base 1/日、wear 420/分；持久化在 `api_budget`，重启不丢，超限返回 `retry_after`。
+  - 完整方案与分层预算见 `docs/全量实时数据采集方案_2026-12-26.md`；本轮只完成骨架/存储/预算/迁移，常驻调度器（A 层 5 分钟 / B 层 30 分钟 / C 层 24 小时）与业务读模型切换留待下一轮。
+
+## 统计稳健性与组合级风控（v1.21.0 起）
+
+- **统计显著性**：新增 `src/cs_quant/backtest_stats.py`。回测/托管摘要新增 `sharpe_psr`（真实 Sharpe>0 的概率）、`sharpe_dsr`（按 `dsr_trials` 次试验惩罚后的概率）、`sharpe_ci_low / sharpe_ci_high`（移动块自助法 95% CI）、`min_track_record_days`（达到 95% 置信所需最少样本）、`return_skew / return_kurtosis`。`run_autopilot_simulation(cfg, n_trials=10)` 可声明为得到该配置尝试过的参数/模型数；`n_trials=1` 时 DSR 退化为 PSR。样本不足或无波动时这些字段为 `None`（不伪造显著性）。前端 Sharpe/Sortino 悬停可看完整统计。
+- **训练样本去重叠 + purge**：`ai_autopilot._fit_engines_as_of` 与 `direction_model._fit_panel_classifier` 的采样步长由 2 改为预测视界（3/7/14 天），同一标的不再出现重叠标签；校准集要求起始日不早于训练集最后标签结束日。真实 701 标的 `blend` 训练样本由 108,430 降为 31,071（train 24,856 + cal 5,568），模型更保守、默认 90 天窗口仍为 0 成交。
+- **组合级风控**（`src/cs_quant/portfolio_risk.py`，模拟与实盘托管均已接入）：
+  - `dd_throttle_start`（默认 0.50）：回撤超过 `max_drawdown_limit × 该比例` 后，新开仓预算与单仓上限线性缩减，到熔断线降为 0；
+  - `max_category_weight`（默认 0.35）：同一品类（gun/knife/glove/case/other）持仓市值占净值上限，现有持仓 + 本次分配合并计算；
+  - `max_pair_correlation`（默认 0.95）：新候选与现有持仓/本次已选标的的 60 日收益相关系数超过上限即拒绝（`returns_map_for_items(..., as_of=决策日)` 严格截断，无前视；共同交易日不足 15 天视为 0）。
+  - 三个新字段均可通过 `/api/autopilot/*` 配置；旧账户 JSON 缺失时自动用默认值。
+- **第三轮对比报告**：`docs/对标顶级量化系统_第三轮_2026-12-26.md`（逐层对比、真实数据验证、剩余差距与下轮路线）。仍未做：PIT 数据回填与业务切换、真实执行对账 OMS、状态分层概率校准、模型治理/漂移监控。
+
+## PIT 数据落地与执行对账（v1.22.0 起）
+
+- **分层采集调度器**（`collector/scheduler.py`，仍是独立进程，不随 API 启动）：
+
+```powershell
+$env:PYTHONPATH="src"
+python -m cs_quant.collector assign-tiers        # 热名单(托管/真实账户持仓) → 报价活跃度 → 日线覆盖；A=200/B=1000/C=其余
+python -m cs_quant.collector run-once            # 单轮：目录→A层single→B/C层batch→日线补缺（受令牌桶约束）
+python -m cs_quant.collector serve --interval 30 # 常驻循环，单轮异常不退出；建议夜间首次全量回填时跑
+```
+
+  - A 层用 `price/single` 游标轮转（默认每轮 20 个）；B/C 层用 `price/batch` 游标轮转（每批 100 个，1 次/分）；被预算拒绝时不推进游标；日线只补「缺少昨日终值 bar」的标的，按 A→B→C 优先级每轮默认 20 个。
+  - 新增表 `instrument_tiers` 与 `collector_state`（已有库自动补建）；修复 `items.last_seen` 与 `mark_delisted` 口径不一致导致标的被误标下架的问题。
+- **业务读模型接入 PIT**：
+  - `platform_compare.get_cached_platform_quotes()` 优先读 `quotes_latest`，JSON 缓存兜底；套利扫描/比价自动使用 collector 写入的最新报价（带 `captured_at / tier`）。
+  - `real_data.load_real_kline_dataset()` 在旧 JSON 数据之上叠加 `kline_daily` 的最新修订（同日保留成交量/供给/小时线微观字段，仅更新 OHLC；新日期/新标的直接补充）；也可在完全没有 JSON 目录时只靠 PIT 库运行。
+  - 数据库路径可用环境变量 `CS_QUANT_MARKET_DB` 覆盖；缓存签名包含主库与 `-wal` 的 `(mtime_ns,size)`，写入后自动失效。
+- **真实账户只读对账**：`execution_reconcile.reconcile_real_account(account, csv)` 解析平台成交 CSV（`date,platform,action,item_id,qty,price,fee,order_id`），与账户 `fills` 逐笔匹配并报告：`matched / mismatches(价格或费用超差) / duplicates / unmatched_broker / missing_in_broker / holding_issues(持仓找不到对应 BUY fill)`；任何异常 `ok=False`。**只读，不改账户 JSON**。API：`GET /api/real-desk/reconcile/template`、`POST /api/real-desk/reconcile`（body `{"csv":"..."}`）。
+- **注意**：全量 45,951 条日线回填尚未执行（按 70% 限额需约 9 小时，建议夜间跑 `serve` 并观察 `status` 的 `api_budget`）；本轮仅做单标的真实 API 冒烟（日线 365 行、报价 5 平台）。
+
+## 容量约束、状态分层校准与模型治理（v1.23.0 起）
+
+- **挂单深度容量约束**（`src/cs_quant/capacity.py`）：不再只按「净值 × 单仓上限」下单，而是读取平台最新报价的 `sell_count / bidding_count` 估算可承载件数：`max_qty = floor(min(买入平台挂单数, 最厚卖出平台挂单数) × participation_rate)`。`AutopilotConfig` 新增 `capacity_check=true`、`max_liquidity_participation=0.15`（`/api/autopilot/*` 可传）。实盘 `step_autopilot_live` 用最新平台报价（`auto_best` 用刚拉取的 batch，其余读缓存）建容量图：容量不足最小下单额的候选剔除，分配阶段件数截断到 `max_qty`；`pending_buys` 与分析记录带 `max_qty / capacity{entry_depth,exit_depth,bid_depth,liquidity_grade,quote_age_minutes,stale}`，决策日志会写明容量拦截数量。无报价的标的视为未知、不施加约束；**回测无历史挂单深度，因此容量约束仅在实盘生效**（局限已在报告中注明）。
+- **状态分层概率校准**（`probability_calibration.py`）：
+  - 市场状态：用 20 日等权市场累计对数收益划分 `bull (>+3%) / side / bear (<-3%)`（`compute_market_regimes / market_regime_at`，严格只用截至当日数据）；打分结果新增 `regime`，`_score_universe` 按当日状态选用对应校准器。
+  - 校准证据改为**滚动时间外样本（walk-forward OOF）**：方向集成模型按扩展窗口多折训练，每折只用该折起始日之前已结束的标签，验证折 purge 后收集样本外原始概率（真实数据 8~9 折、16,081 条、覆盖 2026-06~12 的 bull/side/bear）；最终生产模型用全部截至 `as_of` 的样本重训。小样本（<400 条）自动退回旧的 80/20 留出。
+  - 闸门：`select_calibrator(scores, labels, dates=..., regimes=..., label_end_dates=...)` 按**日期分组**切分（同一天横截面不拆到两边）并 purge，在 holdout 上比较 `platt / isotonic / platt_decay（时间衰减）/ platt_regime（按状态分层，样本不足回退全局）` 的 Brier，只有确实改善才启用；`fit_platt` 强制单调（斜率 <0.05 时夹到 0.05 并按该状态基准率重算截距），校准不会把模型排序反过来。
+  - **真实数据实测（as_of 2026-12-26，blend，7 日）**：`calibration_source=walk_forward_oof`，`platt_regime` 入选，holdout Brier **0.2539 → 0.2311**、ECE 0.132 → 0.115；`bull` 斜率被夹到 0.05（状态内原始分几乎无区分度，退化为该状态基准率 ≈0.82），`bear` a=0.98/b=-0.74，`side` a=0.12/b=-0.84。回测窗口内调仓日（09-28 / 10-26 / 11-23 / 12-21）校准均通过（Brier 改善 0.03~0.06），把原始分 0.56~0.60 的“看涨”在熊市/震荡状态下校准为 0.31~0.41，`edge` 归零 → 默认 90 天回测仍为 0 成交（收益 0.00%，基准 −2.92%）。**局限**：校准后的 `p_up` 在 `bull` 状态下接近常数（反映市场基准率而非个券排序），原始分仍在 `p_up_raw` 中如实暴露；4 个候选在同一 holdout 上择优存在轻微选择乐观，后续由在线监控兜底。
+- **在线校准监控 / 冠军-挑战者 / 实验记录**（`src/cs_quant/model_monitor.py`）：
+  - `data/direction_predictions.jsonl`：每次实盘 `step` 记录全横截面概率（`p_up / p_up_raw / p_lr / p_hgb / p_et / edge / exp_ret / method / regime / anchor`），去重键 `(as_of,item,horizon,engine,source)`，保留 180 天；`data/model_experiments.jsonl` 记录每次拟合/校准摘要（`calibration_source / oof_folds / calibration`）。
+  - `evaluate_direction_monitor`：到期结果 = 实际收盘(`as_of+horizon`) > 锚定收盘(`as_of`)；输出 `brier_champion / brier_raw / ece_champion / ece_raw / calibration_gap / calibration_slope / brier_skill_score / models[] / reliability / by_regime / weekly_drift`，并把生产概率与 `raw / lr / hgb / et / climatology` 做配对 Brier 差 + 配对 t 检验（正态近似）；仅当 `n≥200 且 p<0.05` 且挑战者更优才给 `promotion.action="review_recalibration"`，否则 `keep_champion`。
+  - API：`GET /api/calibration/monitor?window_days=90&limit=12`；AI 托管页面新增「概率校准监控（在线 Brier / ECE · 冠军-挑战者）」卡片（显示到期样本、生产/原始 Brier、ECE、平均预测 vs 实际、校准斜率、技能分、各来源对比表与最近一次拟合摘要）。
+- **采集进程锁**：`python -m cs_quant.collector serve` 默认获取 `<db>.serve.lock` 独占锁（Windows `msvcrt` / POSIX `fcntl`），已有常驻进程时直接报错退出，避免并发超发；`--no-lock` 仅用于调试。
+- **报告**：`docs/第五轮_容量与模型治理_v1.23.0.md`。仍未做：全量日线回填（需夜间跑 `serve`）、真实执行写侧对账/幂等成交导入、校准器持久化与更细状态划分、回测中的历史挂单深度。
+
+## 市场广度校准、校准器版本化与成交回写（v1.24.0 起）
+
+- **市场广度状态 `breadth`**（`probability_calibration.py`）：
+  - `compute_market_breadth(close_by_date, dates, lookback=5)` 计算每个交易日「近 5 日上涨标的占比」（严格只用截至当日收盘价，无前视）；`classify_breadth` 划分为 `weak (<45%) / mid / strong (>55%)`。
+  - `select_calibrator` 新增 `state_variants`：除趋势分层 `platt_regime` 外，为广度维度生成 `platt_breadth` 候选参与同一 holdout 择优；`apply_calibration(prob, calibrator, regime=...)` 支持状态字典（`{"trend": "bull", "breadth": "strong"}`），按校准器 `state_key` 取对应状态、缺失回退全局。打分输出新增 `breadth_regime / breadth`，校准方法为 `platt_breadth`。
+  - **真实数据实测（as_of 2026-12-26，blend，7 日，16,081 条 OOF）**：`platt_breadth` 入选，holdout **Brier 0.2539 → 0.2192、ECE 0.132 → 0.076**，优于趋势分层（0.2311 / 0.115）与全局 Platt（0.2352）。原因：广度强（>55%）时未来 7 日上涨占比历史约 58%、广度弱（<45%）仅约 28%，而原始分在两种状态下几乎相同（≈0.51）——广度比趋势更能解释基准率。分状态参数：strong 斜率夹到 0.05、b=0.481（≈常数 0.62）、weak a=1.06/b=-0.93、mid a=1.83/b=-0.57。2026-12-26 当日广度 0.909（strong），Top 校准 `p_up≈0.627`、`edge≈0.106` < 0.12 阈值 → 不会因看涨放宽入场。
+- **校准器版本化与冠军/挑战者门控**（`calibration_registry.py`）：
+  - 线上生效校准器（版本、摘要、holdout 指标、候选信息）持久化到 `data/calibration_state.json`（槽位 `engine:horizon`，历史最多 50 条）。
+  - 每次实盘重训：新候选与线上冠军在**同一批日期分组 + purge 的 OOF holdout** 上比较 Brier（新候选使用 `select_calibrator` 返回的 fit-only `holdout_candidate`，避免全量重拟合见过 holdout 导致偏乐观）：新候选优于冠军 ≥ `1e-4` → `promoted`；否则 `kept_persisted`；新候选为恒等映射且旧冠军已差于原始分 → `demoted_to_identity`；holdout <50 条不做比较直接晋级。
+  - `step_autopilot_live(..., calibration_state_path=...)` 真实行情下默认使用 `data/calibration_state.json`；bundle 输出 `calibration_version / calibration_decision / calibration_holdout`，实验记录同步写入；回测/合成测试不传就不写状态文件。真实数据实测：首次 `promoted (v1)`，同数据重训 `kept_persisted (v2)`。
+  - `GET /api/calibration/monitor` 返回 `calibrator`（当前生效版本 + 历史摘要）；前端校准监控卡片副标题展示线上校准器版本与最近一次拟合版本/决策。
+- **在线监控扩展**：方向预测台账新增 `breadth_regime`，`evaluate_direction_monitor` 新增 `by_breadth`。
+- **真实账户成交幂等回写**（`src/cs_quant/broker_import.py`，补齐执行层写侧）：
+  - `POST /api/real-desk/broker-import`（body `{"csv": "...", "apply": false, "update_balances": true, "allow_negative_balance": false, "allow_duplicates": false}`）。CSV 列同对账模板：`date,platform,action,item_id,qty,price,fee,order_id`。
+  - 默认 `apply=false` 仅**预览**：将新增的 BUY/SELL、可匹配到已有手工记录的成交（只补写 `external_key`，不重复建仓/计盈亏）、已导入成交、CSV 重复行、解析错误，以及每笔成交对余额/持仓批次/已实现盈亏/手续费的预览（FIFO 成本分配，同平台优先、不够再跨平台；卖出 `fee` 留空按平台默认费率补算并标注 `fee_source`；T+7 提前卖出与跨平台卖出给 warning）。
+  - `apply=true` 时在账户副本重放并校验（平台白名单、持仓是否足够、余额是否为负），全部通过才原子写回账户并写训练日志（`account_mode=real_desk_live`，卖出带 `label_win / net_return / exit_reason=BROKER_IMPORT_SELL`）；任何阻断问题（解析错误、重复行、`insufficient_holding`、`insufficient_balance`、`unsupported_platform`）账户不做任何修改。
+  - **幂等**：每笔带 `external_key`（优先 `order_id`，否则 `日期|平台|动作|标的|数量|价格` 的 SHA1 前缀），重复导入同一 CSV 直接跳过；`update_balances=false` 时按「存量持仓」口径把买入成本计入 `total_deposited` 而不动现金余额。
+- **报告**：`docs/第六轮_广度校准与成交回写_v1.24.0.md`。仍未做：全量日线回填（需夜间跑 `serve`）、回测中的历史挂单深度容量、更细状态（广度连续值/多维交互）、真实账户跨进程锁与成交 CSV 自动拉取。
+
+## 跨平台套利路线与 T+7 保本跌幅（参考 SkinPan 方法论）
+
+SkinPan（skinpan.com）值得借鉴的做法：逐件计算、扣费后利润、保本跌幅、价格时效、流动性分级。本项目在自有 SteamDT 多平台报价（BUFF / 悠悠有品 / C5 / HaloSkins / CSFloat / Skinport / DMarket / Waxpeer / Steam 参考）与 365 天真实日线上复刻了这些能力：
+
+- `GET /api/market/arbitrage`：全池套利路线扫描（默认只读缓存报价，不发起网络请求）；参数：`items`（逗号分隔，缺省=缓存全部）、`min_profit`、`min_roi`、`liquidity=高,中`、`buy_platforms=BUFF,HALOSKINS`、`sell_platforms=C5,YOUPIN`、`max_age_minutes`、`sort_by=profit|roi`、`limit`、`lock_days`、`lookback_days`、`include_steam`。
+- `GET /api/market/arbitrage/item?item=AK-47%20%7C%20Redline%20(Field-Tested)`：单件详情（各平台挂单价/挂单数/求购、所有正利润路线）。
+- 每条路线：`profit`/`roi`（最低在售价挂单卖出）、`cash_out_profit`/`cash_out_roi`（含提现）、`instant_profit`（按求购价立即卖）、`breakeven_sell_price`、`breakeven_drop`（T+7 保护期内卖出价可下跌而不亏损的幅度）、`t7_risk`、`liquidity_grade`、`quote_age_minutes`。
+- `t7_risk`：过去 90 个交易日「买入后 7 日窗口内最低价相对买入价的最大跌幅」超过保本跌幅的天数占比，结论分 安全 / 偏低 / 警戒 / 高危。
+- 买入排行每行新增 `t7_breakeven_drop` 与 `t7_risk`。
+- 手续费率沿用 `platform_compare.PLATFORM_FEE_SCHEDULE`（BUFF 2.5%、悠悠 2%、C5 2% 等）；如平台实际费率不同，可在调用 `screen_arbitrage(..., fees={"BUFF": {"sell_fee": 0.015}})` 覆盖。注意：SkinPan 页面显示的 BUFF 1.5% / 悠悠 1% / C5 1% 与本项目预设不一致，实盘前务必按自己账户的实际费率核对。
+- 局限：只按当前最低在售价静态试算，未计成交排队概率、T+7 价格漂移、充值/提现门槛、汇兑与账户限制；不构成投资建议。
+
 ## 上线前的可信度体检（先跑这个）
 
 ```powershell

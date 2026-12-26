@@ -317,21 +317,20 @@ def _fit_panel_classifier(as_of: date, horizon: int) -> dict[str, Any] | None:
     else:
         pre_by_item, seg_maps = pre_entry
 
-    x_tr: list[list[float]] = []
-    y_tr: list[int] = []
+    dated: list[tuple[date, date, list[float], int]] = []
     for rows_i in pre_by_item.values():
         limit = len(rows_i) - horizon
-        for idx in range(0, limit, 2):
+        # 去重叠采样：步长 = horizon，相邻样本的预测窗口不再共享未来收益
+        for idx in range(0, limit, horizon):
+            d_start, p0, f_vec = rows_i[idx]
             d_end, p1, _ = rows_i[idx + horizon]
             if d_end > as_of:
                 break
-            _, p0, f_vec = rows_i[idx]
             if p0 <= 0 or p1 <= 0:
                 continue
-            x_tr.append(f_vec)
-            y_tr.append(1 if p1 > p0 else 0)
+            dated.append((d_start, d_end, f_vec, 1 if p1 > p0 else 0))
 
-    if len(x_tr) < 200 or len(set(y_tr)) < 2:
+    if len(dated) < 200 or len({row[3] for row in dated}) < 2:
         return None
 
     try:
@@ -340,30 +339,184 @@ def _fit_panel_classifier(as_of: date, horizon: int) -> dict[str, Any] | None:
         from sklearn.linear_model import LogisticRegression
         from sklearn.preprocessing import StandardScaler
 
-        X = np.asarray(x_tr, dtype=float)
-        y = np.asarray(y_tr, dtype=int)
-        scaler = StandardScaler().fit(X)
-        Xs = np.clip(scaler.transform(X), -4.0, 4.0)
+        from .auto_optimizer import get_active_direction_weights
+        from .probability_calibration import (
+            classify_breadth,
+            compute_market_breadth,
+            compute_market_regimes,
+            identity_calibration,
+            select_calibrator,
+        )
 
-        lr = LogisticRegression(C=0.05, class_weight="balanced", max_iter=500).fit(Xs, y)
-        hgb = HistGradientBoostingClassifier(
-            max_iter=70,
-            max_depth=3,
-            learning_rate=0.05,
-            min_samples_leaf=max(30, len(X) // 80),
-            l2_regularization=10.0,
-            class_weight="balanced",
-            random_state=42,
-        ).fit(X, y)
-        et = ExtraTreesClassifier(
-            n_estimators=80,
-            max_depth=6,
-            min_samples_leaf=max(20, len(X) // 100),
-            class_weight="balanced",
-            random_state=42,
-            n_jobs=1,
-        ).fit(X, y)
+        dated.sort(key=lambda row: row[1])
+        dw = get_active_direction_weights("real")
+        regimes_by_date = compute_market_regimes(mkt_daily)
+        close_by_date: dict[date, dict[str, float]] = {}
+        for iid, recs in grouped.items():
+            for rec in recs:
+                try:
+                    px = float(getattr(rec, "price", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if px > 0:
+                    close_by_date.setdefault(rec.date, {})[iid] = px
+        breadth_values = compute_market_breadth(close_by_date)
+        breadth_states = {d: classify_breadth(v) for d, v in breadth_values.items()}
 
+        def _fit3(rows: list[tuple[date, date, list[float], int]]) -> dict[str, Any]:
+            X_f = np.asarray([r[2] for r in rows], dtype=float)
+            y_f = np.asarray([r[3] for r in rows], dtype=int)
+            sc_f = StandardScaler().fit(X_f)
+            Xs_f = np.clip(sc_f.transform(X_f), -4.0, 4.0)
+            return {
+                "scaler": sc_f,
+                "lr": LogisticRegression(C=0.05, class_weight="balanced", max_iter=500).fit(Xs_f, y_f),
+                "hgb": HistGradientBoostingClassifier(
+                    max_iter=70,
+                    max_depth=3,
+                    learning_rate=0.05,
+                    min_samples_leaf=max(30, len(X_f) // 80),
+                    l2_regularization=10.0,
+                    class_weight="balanced",
+                    random_state=42,
+                ).fit(X_f, y_f),
+                "et": ExtraTreesClassifier(
+                    n_estimators=80,
+                    max_depth=6,
+                    min_samples_leaf=max(20, len(X_f) // 100),
+                    class_weight="balanced",
+                    random_state=42,
+                    n_jobs=1,
+                ).fit(X_f, y_f),
+            }
+
+        def _raw_prob(
+            art: dict[str, Any], rows: list[tuple[date, date, list[float], int]]
+        ) -> "np.ndarray":
+            Xp = np.asarray([r[2] for r in rows], dtype=float)
+            Xps = np.clip(art["scaler"].transform(Xp), -4.0, 4.0)
+            return (
+                float(dw["lr"]) * art["lr"].predict_proba(Xps)[:, 1]
+                + float(dw["hgb"]) * art["hgb"].predict_proba(Xp)[:, 1]
+                + float(dw["et"]) * art["et"].predict_proba(Xp)[:, 1]
+            )
+
+        # ---- 滚动时间外样本（walk-forward OOF）：跨市场状态收集校准证据 ----
+        oof_rows: list[tuple[date, date, float, int]] = []
+        oof_folds = 0
+        if len(dated) >= 400:
+            unique_end_dates = sorted({row[1] for row in dated})
+            n_dates = len(unique_end_dates)
+            if n_dates >= 12:
+                rows_per_date: dict[date, int] = {}
+                for row in dated:
+                    rows_per_date[row[1]] = rows_per_date.get(row[1], 0) + 1
+                target_train = max(300, int(len(dated) * 0.35))
+                cum = 0
+                start_date_idx: int | None = None
+                for di, day in enumerate(unique_end_dates):
+                    cum += rows_per_date.get(day, 0)
+                    if cum >= target_train and di + 2 < n_dates:
+                        start_date_idx = di + 1
+                        break
+                if start_date_idx is not None:
+                    block = max(2, int(round(n_dates * 0.09)))
+                    cut = start_date_idx
+                    while cut < n_dates:
+                        block_end = min(n_dates, cut + block)
+                        block_start = unique_end_dates[cut]
+                        block_stop = unique_end_dates[block_end] if block_end < n_dates else None
+                        fold_train = [row for row in dated if row[1] < block_start]
+                        if len(fold_train) >= 300 and len({row[3] for row in fold_train}) >= 2:
+                            last_train_end = fold_train[-1][1]
+                            fold_eval = [
+                                row
+                                for row in dated
+                                if row[1] >= block_start
+                                and (block_stop is None or row[1] < block_stop)
+                                and row[0] >= last_train_end
+                            ]
+                            if len(fold_eval) >= 30:
+                                try:
+                                    art = _fit3(fold_train)
+                                    probs = _raw_prob(art, fold_eval)
+                                    oof_rows.extend(
+                                        (row[0], row[1], float(p), row[3])
+                                        for row, p in zip(fold_eval, probs)
+                                    )
+                                    oof_folds += 1
+                                except Exception:
+                                    pass
+                        cut = block_end
+
+        cal_rows: list[tuple[date, date, list[float], int]] = []
+        purge_boundary: date | None = None
+        if oof_folds >= 2 and len(oof_rows) >= 300:
+            calibration_source = "walk_forward_oof"
+            train_rows = dated
+        else:
+            if len(dated) >= 400:
+                split = int(len(dated) * 0.8)
+                boundary = dated[split - 1][1]
+                purged_cal = [row for row in dated[split:] if row[0] >= boundary]
+                if len(purged_cal) >= 80:
+                    train_rows = dated[:split]
+                    cal_rows = purged_cal
+                    purge_boundary = boundary
+                else:
+                    train_rows = dated
+            else:
+                train_rows = dated
+            calibration_source = "holdout_split" if cal_rows else "none"
+
+        final = _fit3(train_rows)
+        scaler = final["scaler"]
+        lr = final["lr"]
+        hgb = final["hgb"]
+        et = final["et"]
+
+        calibrator: dict[str, Any] = identity_calibration("insufficient_samples")
+        regime_counts: dict[str, int] = {}
+        if calibration_source == "walk_forward_oof":
+            try:
+                cal_dates = [r[0] for r in oof_rows]
+                cal_regimes = [regimes_by_date.get(r[0], "unknown") for r in oof_rows]
+                cal_breadth = [breadth_states.get(r[0], "unknown") for r in oof_rows]
+                regime_counts = {reg: cal_regimes.count(reg) for reg in sorted(set(cal_regimes))}
+                calibrator = select_calibrator(
+                    [r[2] for r in oof_rows],
+                    [r[3] for r in oof_rows],
+                    dates=cal_dates,
+                    regimes=cal_regimes,
+                    state_variants={"breadth": cal_breadth},
+                    label_end_dates=[r[1] for r in oof_rows],
+                )
+            except Exception:
+                calibrator = identity_calibration("calibration_failed")
+        elif cal_rows:
+            try:
+                p_cal = _raw_prob(final, cal_rows)
+                cal_dates = [row[0] for row in cal_rows]
+                cal_regimes = [regimes_by_date.get(row[0], "unknown") for row in cal_rows]
+                cal_breadth = [breadth_states.get(row[0], "unknown") for row in cal_rows]
+                regime_counts = {reg: cal_regimes.count(reg) for reg in sorted(set(cal_regimes))}
+                calibrator = select_calibrator(
+                    p_cal.tolist(),
+                    [row[3] for row in cal_rows],
+                    dates=cal_dates,
+                    regimes=cal_regimes,
+                    state_variants={"breadth": cal_breadth},
+                    label_end_dates=[row[1] for row in cal_rows],
+                )
+            except Exception:
+                calibrator = identity_calibration("calibration_failed")
+
+        cal_n = len(oof_rows) if calibration_source == "walk_forward_oof" else len(cal_rows)
+        cal_min_start = (
+            min(r[0] for r in oof_rows).isoformat()
+            if calibration_source == "walk_forward_oof" and oof_rows
+            else (min(r[0] for r in cal_rows).isoformat() if cal_rows else None)
+        )
         bundle = {
             "scaler": scaler,
             "lr": lr,
@@ -372,7 +525,20 @@ def _fit_panel_classifier(as_of: date, horizon: int) -> dict[str, Any] | None:
             "seg_maps": seg_maps,
             "mkt_daily": mkt_daily,
             "bell_daily": bell_daily,
-            "train_samples": len(x_tr),
+            "train_samples": len(train_rows),
+            "total_samples": len(dated),
+            "calibration_samples": cal_n,
+            "calibration_source": calibration_source,
+            "oof_folds": oof_folds if calibration_source == "walk_forward_oof" else 0,
+            "label_stride": horizon,
+            "calibration_purged": bool(cal_n),
+            "purge_boundary": purge_boundary.isoformat() if purge_boundary else None,
+            "calibration_min_start": cal_min_start,
+            "market_regimes": regimes_by_date,
+            "market_breadth": breadth_states,
+            "market_breadth_values": breadth_values,
+            "regime_counts": regime_counts,
+            "calibrator": calibrator,
             "as_of": as_of.isoformat(),
         }
         if len(_DIR_MODEL_CACHE) > 24:
@@ -434,8 +600,20 @@ def predict_direction_signal(
     from .auto_optimizer import get_active_direction_weights
 
     dw = get_active_direction_weights("real")
-    p_up = dw["lr"] * p_lr + dw["hgb"] * p_hgb + dw["et"] * p_et
+    p_up_raw = dw["lr"] * p_lr + dw["hgb"] * p_hgb + dw["et"] * p_et
+    from .probability_calibration import apply_calibration, calibration_summary
+
+    calibrator = bundle.get("calibrator")
+    regime = str((bundle.get("market_regimes") or {}).get(as_of, "unknown"))
+    breadth_label = str((bundle.get("market_breadth") or {}).get(as_of, "unknown"))
+    breadth_value = (bundle.get("market_breadth_values") or {}).get(as_of)
+    cal_state = {"trend": regime, "breadth": breadth_label}
+    p_up = apply_calibration(p_up_raw, calibrator, regime=cal_state)
     margin = abs(p_up - 0.5)
+    cal_method = str((calibrator or {}).get("method", "none"))
+    if cal_method in {"platt", "isotonic"} and (calibrator or {}).get("stratified"):
+        state_key = str((calibrator or {}).get("state_key") or "trend")
+        cal_method = f"{cal_method}_{'breadth' if state_key == 'breadth' else 'regime'}"
 
     if margin >= 0.12:
         tier = "HIGH"
@@ -472,6 +650,12 @@ def predict_direction_signal(
         "horizon_anchor": fit_h,
         "train_samples": bundle["train_samples"],
         "p_up": round(p_up, 4),
+        "p_up_raw": round(p_up_raw, 4),
+        "calibration_method": cal_method,
+        "calibration": calibration_summary(calibrator),
+        "regime": regime,
+        "breadth_regime": breadth_label,
+        "breadth": round(float(breadth_value), 4) if breadth_value is not None else None,
         "p_lr": round(p_lr, 4),
         "p_hgb": round(p_hgb, 4),
         "p_et": round(p_et, 4),

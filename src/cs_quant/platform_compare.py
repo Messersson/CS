@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 import json
+import os
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -117,6 +119,67 @@ _QUOTE_TTL_SECONDS = 10 * 60
 _LOCK = threading.RLock()
 _QUOTE_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _DISK_LOADED = False
+_PIT_QUOTES_CACHE: dict[str, Any] = {"sig": None, "rows": {}}
+
+
+def _market_db_file() -> Path:
+    override = os.environ.get("CS_QUANT_MARKET_DB")
+    return Path(override) if override else (DATA_DIR / "market.sqlite3")
+
+
+def _load_pit_quotes() -> dict[str, list[dict[str, Any]]]:
+    """从 SQLite PIT 库的 quotes_latest 读最新多平台报价（只读打开；无库/表缺失返回空）。
+
+    旧 JSON 缓存继续作为兜底；只要 PIT 库存在，同一标的同时出现时以 PIT 为准
+    （PIT 是 collector 增量维护的最新状态，且带 captured_at/tier 审计信息）。
+    """
+    path = _market_db_file()
+    try:
+        st = path.stat()
+    except OSError:
+        return {}
+    try:
+        wal_st = path.with_name(path.name + "-wal").stat()
+        wal_sig = (int(wal_st.st_mtime_ns), int(wal_st.st_size))
+    except OSError:
+        wal_sig = (0, 0)
+    sig = (str(path), int(st.st_mtime_ns), int(st.st_size), wal_sig)
+    if _PIT_QUOTES_CACHE.get("sig") == sig:
+        cached = _PIT_QUOTES_CACHE.get("rows") or {}
+        return cached
+    rows: dict[str, list[dict[str, Any]]] = {}
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        for r in conn.execute(
+            """SELECT item_id, platform, sell_price, sell_count, bidding_price, bidding_count,
+                      provider_update_ts, captured_at, tier, last_seen_at
+               FROM quotes_latest"""
+        ):
+            rows.setdefault(str(r[0]), []).append(
+                {
+                    "platform": str(r[1]),
+                    "sell_price": float(r[2] or 0.0),
+                    "sell_count": int(r[3] or 0),
+                    "bidding_price": float(r[4] or 0.0),
+                    "bidding_count": int(r[5] or 0),
+                    "update_time": int(r[6] or 0),
+                    "captured_at": r[7],
+                    "tier": r[8],
+                    "last_seen_at": r[9],
+                }
+            )
+    except sqlite3.Error:
+        rows = {}
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+    _PIT_QUOTES_CACHE["sig"] = sig
+    _PIT_QUOTES_CACHE["rows"] = rows
+    return rows
 
 
 def _ensure_disk_loaded() -> None:
@@ -317,6 +380,31 @@ def get_platform_quotes_history_summary(*, path: Path = PLATFORM_QUOTES_HISTORY_
         "size_kb": round(path.stat().st_size / 1024.0, 1),
         "retention_days": DEFAULT_SPREAD_RETENTION_DAYS,
     }
+
+
+def get_cached_platform_quotes(item_ids: list[str] | None = None) -> dict[str, list[dict[str, Any]]]:
+    """返回多平台报价快照（PIT 库 quotes_latest 优先，内存/磁盘 JSON 缓存兜底；不发起网络请求）。"""
+    _ensure_disk_loaded()
+    pit = _load_pit_quotes()
+    with _LOCK:
+        if item_ids is None:
+            out: dict[str, list[dict[str, Any]]] = {
+                iid: list(rows) for iid, (_, rows) in _QUOTE_CACHE.items() if rows
+            }
+            for iid, rows in pit.items():
+                if rows:
+                    out[iid] = list(rows)
+            return out
+        merged: dict[str, list[dict[str, Any]]] = {}
+        for raw_id in item_ids:
+            iid = str(raw_id or "").strip()
+            if iid in pit and pit[iid]:
+                merged[iid] = list(pit[iid])
+                continue
+            entry = _QUOTE_CACHE.get(iid)
+            if entry and entry[1]:
+                merged[iid] = list(entry[1])
+        return merged
 
 
 def fetch_item_platform_quotes(item_id: str, *, refresh: bool = False) -> list[dict[str, Any]]:

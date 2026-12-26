@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.17.1" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.24.0" />
   </head>
   <body>
     <!-- 顶部全局命令栏（替代占空间的侧栏） -->
@@ -198,6 +198,44 @@
               <tbody id="platCmpBody"><tr><td colspan="8" class="table-empty">正在拉取各平台实时在售报价...</td></tr></tbody>
             </table>
           </div>
+        </article>
+
+        <!-- 跨平台套利路线（扣费后利润 · T+7 保本跌幅 · 流动性分级；参考 SkinPan 方法论） -->
+        <article class="card plat-cmp-card" id="arbitrageCard" style="margin-bottom:12px">
+          <div class="card-head" style="margin-bottom:8px">
+            <div>
+              <h3>跨平台套利路线（扣费后利润 · T+7 保本跌幅 · 流动性分级）</h3>
+              <span class="card-sub" id="arbSub">逐件比对各平台最低在售价，只列扣费后利润为正的路线；保本跌幅对照该品真实日线历史上 7 日内最大跌幅</span>
+            </div>
+            <button id="arbRefreshBtn" class="btn btn-ghost" style="height:26px;padding:0 10px;font-size:11.5px" type="button">刷新路线</button>
+          </div>
+          <div class="plat-cmp-summary" id="arbSummary">
+            <div class="plat-cmp-kpi"><span>正利润路线</span><b id="arbRouteCount">--</b><small id="arbRouteCountSub">--</small></div>
+            <div class="plat-cmp-kpi"><span>最高利润额</span><b id="arbMaxProfit">--</b><small id="arbMaxProfitSub">--</small></div>
+            <div class="plat-cmp-kpi"><span>中位利润率</span><b id="arbMedianRoi">--</b><small id="arbMedianRoiSub">--</small></div>
+            <div class="plat-cmp-kpi"><span>流动性分布</span><b id="arbLiqDist">--</b><small id="arbLiqDistSub">--</small></div>
+          </div>
+          <div class="table-wrap" style="margin-top:8px">
+            <table>
+              <thead>
+                <tr>
+                  <th>饰品</th>
+                  <th>买入平台</th>
+                  <th class="is-num">买入价</th>
+                  <th>卖出平台</th>
+                  <th class="is-num">卖出价</th>
+                  <th class="is-num">扣费利润</th>
+                  <th class="is-num">利润率</th>
+                  <th class="is-num">保本跌幅</th>
+                  <th>T+7 历史风险</th>
+                  <th>流动性</th>
+                  <th class="is-num">报价时效</th>
+                </tr>
+              </thead>
+              <tbody id="arbBody"><tr><td colspan="11" class="table-empty">正在扫描缓存的跨平台报价...</td></tr></tbody>
+            </table>
+          </div>
+          <div class="card-sub" id="arbFoot" style="margin-top:6px"></div>
         </article>
 
         <div class="grid-hero">
@@ -947,6 +985,57 @@
 
           <div class="card ap-subcard" style="margin-bottom:12px">
             <div class="card-head" style="margin-bottom:8px">
+              <div><h3>待成交挂单（信号日 → 下一交易日收盘成交）</h3><span class="card-sub" id="apPendingCountLabel">待买 0 笔 · 待卖 0 笔</span></div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>方向</th><th>饰品</th><th>信号日</th><th class="is-num">参考/现价</th>
+                    <th>数量 / 预算</th><th>触发原因</th><th>成交时点</th>
+                  </tr>
+                </thead>
+                <tbody id="apPendingBody"><tr><td colspan="7" class="table-empty">暂无待成交挂单</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card ap-subcard" style="margin-bottom:12px">
+            <div class="card-head" style="margin-bottom:8px">
+              <div>
+                <h3>概率校准监控（在线 Brier / ECE · 冠军-挑战者）</h3>
+                <span class="card-sub" id="calMonitorMeta">实盘每次调仓记录全横截面方向概率，到期后按真实收盘结果检验 P(UP) 是否可信</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span class="pill" id="calMonitorVerdict">等待样本</span>
+                <button id="calMonitorRefreshBtn" class="btn btn-ghost" style="height:28px;padding:0 10px" type="button">刷新</button>
+              </div>
+            </div>
+            <div class="grid-auto-stats" style="margin-bottom:10px">
+              <div class="stat-box"><span>到期样本</span><b id="calMonitorN">--</b></div>
+              <div class="stat-box"><span>生产概率 Brier / ECE</span><b id="calMonitorBrier">--</b></div>
+              <div class="stat-box"><span>原始集成 Brier</span><b id="calMonitorRawBrier">--</b></div>
+              <div class="stat-box"><span>平均预测 / 实际上涨</span><b id="calMonitorGap">--</b></div>
+              <div class="stat-box"><span>校准斜率</span><b id="calMonitorSlope">--</b></div>
+              <div class="stat-box"><span>技能分（vs 基准率）</span><b id="calMonitorSkill">--</b></div>
+            </div>
+            <div class="table-wrap" style="margin-bottom:8px">
+              <table>
+                <thead>
+                  <tr>
+                    <th>概率来源</th><th class="is-num">样本</th><th class="is-num">Brier</th><th class="is-num">ECE</th>
+                    <th class="is-num">平均预测</th><th class="is-num">实际上涨</th><th class="is-num">偏差</th>
+                    <th class="is-num">斜率</th><th>冠军对比</th>
+                  </tr>
+                </thead>
+                <tbody id="calMonitorBody"><tr><td colspan="9" class="table-empty">暂无到期样本（实盘调仓后需等待预测周期结束）</td></tr></tbody>
+              </table>
+            </div>
+            <div class="card-sub" id="calMonitorNotes" style="line-height:1.7"></div>
+          </div>
+
+          <div class="card ap-subcard" style="margin-bottom:12px">
+            <div class="card-head" style="margin-bottom:8px">
               <div><h3>自动买卖完整成交明细</h3><span class="card-sub" id="apTradesCountLabel">0 笔已平仓交易</span></div>
             </div>
             <div class="table-wrap" style="max-height:360px;overflow-y:auto">
@@ -1368,7 +1457,7 @@
             </table>
           </div>
           <div class="card-head" style="margin-bottom:6px">
-            <h4 class="sub-head" style="margin:0">7 大量化训练数据留存总览（自动喂给递归自优化）</h4>
+            <h4 class="sub-head" style="margin:0">11 大量化训练数据留存总览（自动喂给递归自优化与监控）</h4>
             <span class="card-sub" id="tkTrainInvTotal">合计 --</span>
           </div>
           <div class="table-wrap">
@@ -1613,6 +1702,6 @@
       </div>
     </div>
 
-    <script src="/assets/app.js?v=1.17.1"></script>
+    <script src="/assets/app.js?v=1.24.0"></script>
   </body>
 </html>

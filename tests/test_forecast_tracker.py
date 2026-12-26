@@ -106,38 +106,42 @@ class ForecastTrackerAndOptimizerTests(unittest.TestCase):
         self.assertEqual(len(comps[0]["curve"]), 3)
 
     def test_optimizer_isolates_buckets_and_improves_weights_and_k(self):
-        # 构造 10 个不同日期的预测，确保超过 MIN_MATURED_FOR_ADAPT 门槛
-        actual_prices: dict[str, float] = {}
+        # 12 个信号日 × 2 个标的 = 每模型 24 条实时前瞻到期预测，超过 MIN_MATURED_FOR_ADAPT（20）
         start = date(2026, 1, 1)
-        for day_i in range(40):
-            d = (start + timedelta(days=day_i)).isoformat()
-            actual_prices[d] = 100.0 + day_i * 0.5
-        actual_index = {"Item A": actual_prices}
+        actual_index: dict[str, dict[str, float]] = {}
+        for item_idx, (item_name, base) in enumerate((("Item A", 100.0), ("Item B", 110.0))):
+            dates_prices: dict[str, float] = {}
+            for day_i in range(20):
+                d = (start + timedelta(days=day_i)).isoformat()
+                dates_prices[d] = base + day_i * 0.5
+            actual_index[item_name] = dates_prices
 
         for day_i in range(12):
             as_of = start + timedelta(days=day_i)
-            p0 = actual_prices[as_of.isoformat()]
-            pts_good = []
-            pts_bad = []
-            for s in (1, 2, 3):
-                fd = (as_of + timedelta(days=s)).isoformat()
-                act = actual_prices[fd]
-                pts_good.append({"date": fd, "price": act * 0.999, "lower": act * 0.95, "upper": act * 1.05})
-                pts_bad.append({"date": fd, "price": act * 0.80, "lower": act * 0.79, "upper": act * 0.81})
-            payload = {
-                "item_id": "Item A",
-                "as_of_price_date": as_of.isoformat(),
-                "last_price": p0,
-                "horizon": 3,
-                "data_source": "steamdt_real",
-                "data_provenance": {"is_synthetic": False},
-                "annualized_volatility": 0.30,
-                "models": [
-                    {"model_id": "good", "name": "Good", "interval_k": 2.2, "shrink": 0.0, "forecast": pts_good},
-                    {"model_id": "bad", "name": "Bad", "interval_k": 2.2, "shrink": 0.0, "forecast": pts_bad},
-                ],
-            }
-            record_forecast_run(payload, ledger_path=self.ledger)
+            for item_name in ("Item A", "Item B"):
+                dates_prices = actual_index[item_name]
+                p0 = dates_prices[as_of.isoformat()]
+                pts_good = []
+                pts_bad = []
+                for s in (1, 2, 3):
+                    fd = (as_of + timedelta(days=s)).isoformat()
+                    act = dates_prices[fd]
+                    pts_good.append({"date": fd, "price": act * 0.999, "lower": act * 0.95, "upper": act * 1.05})
+                    pts_bad.append({"date": fd, "price": act * 0.80, "lower": act * 0.79, "upper": act * 0.81})
+                payload = {
+                    "item_id": item_name,
+                    "as_of_price_date": as_of.isoformat(),
+                    "last_price": p0,
+                    "horizon": 3,
+                    "data_source": "steamdt_real",
+                    "data_provenance": {"is_synthetic": False},
+                    "annualized_volatility": 0.30,
+                    "models": [
+                        {"model_id": "good", "name": "Good", "interval_k": 2.2, "shrink": 0.0, "forecast": pts_good},
+                        {"model_id": "bad", "name": "Bad", "interval_k": 2.2, "shrink": 0.0, "forecast": pts_bad},
+                    ],
+                }
+                record_forecast_run(payload, ledger_path=self.ledger)
 
         # synthetic 分桶必须与 real 完全隔离
         syn_res = run_optimization_cycle(

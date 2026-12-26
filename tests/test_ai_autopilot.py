@@ -245,13 +245,52 @@ def test_live_autopilot_sells_only_after_t7_at_real_close(tmp_path: Path) -> Non
         unlock_date=today - timedelta(days=1),
         started_date=entry,
     )
+    # 第 1 次盯市：止盈信号在信号日收盘生成，只挂卖单，当日绝不成交（消除同 bar 偏差）
+    mark_autopilot_live(execute_exits=True, grouped=grouped, path=ledger)
+    loaded = load_autopilot_account(ledger)
+    signal_date = grouped["AK-47 | Test_0"][-1].date
+    assert len(loaded["open_lots"]) == 1
+    assert loaded["closed_trades"] == []
+    assert len(loaded["pending_sells"]) == 1
+    assert loaded["pending_sells"][0]["lot_id"] == "lot_test"
+    assert loaded["pending_sells"][0]["signal_date"] == signal_date.isoformat()
+    assert loaded["pending_sells"][0]["reason"] == "TAKE_PROFIT"
+
+    # 同一天重复盯市（行情未推进）不得成交，也不重复挂单
+    mark_autopilot_live(execute_exits=True, grouped=grouped, path=ledger)
+    loaded = load_autopilot_account(ledger)
+    assert len(loaded["open_lots"]) == 1
+    assert len(loaded["pending_sells"]) == 1
+    assert loaded["closed_trades"] == []
+
+    # 推进一根新 bar：卖单才按该 bar 的真实收盘价成交
+    next_date = signal_date + timedelta(days=1)
+    last = grouped["AK-47 | Test_0"][-1]
+    next_px = round(float(last.price) * 1.05, 2)
+    grouped["AK-47 | Test_0"].append(
+        MarketRecord(
+            item_id="AK-47 | Test_0",
+            date=next_date,
+            price=next_px,
+            volume=100.0,
+            supply=1000.0,
+            rarity=0.5,
+            sentiment=0.0,
+            steam_index=100.0,
+            open=last.price,
+            high=round(max(last.price, next_px) * 1.01, 2),
+            low=round(min(last.price, next_px) * 0.99, 2),
+        )
+    )
     mark_autopilot_live(execute_exits=True, grouped=grouped, path=ledger)
     loaded = load_autopilot_account(ledger)
     assert loaded["open_lots"] == []
+    assert loaded["pending_sells"] == []
     assert len(loaded["closed_trades"]) == 1
     trade = loaded["closed_trades"][0]
-    real_close = round(float(grouped["AK-47 | Test_0"][-1].price), 2)
-    assert trade["exit_price"] == real_close  # 成交价必须为真实最新收盘价
+    assert trade["exit_price"] == next_px  # 成交价必须是下一根 bar 的收盘价
+    assert trade["signal_date"] == signal_date.isoformat()
+    assert trade["exec_price_basis"] == "next_bar_close"
     assert trade["exit_date"] == today.isoformat()
     assert trade["hold_days"] == 8 >= 7
 
@@ -521,25 +560,29 @@ def test_plan_diversified_buys_spreads_tiers_and_recycles_cash() -> None:
     from cs_quant.ai_autopilot import _plan_diversified_buys, _price_tier_bucket, _resolve_cost_models
 
     # 3 high-return knives in same bracket ¥700-¥900 + profitable items across other tiers + 1 negative-return trap
+    # 使用可被 item_category 识别为 knife/gun/case/glove 的真实命名，避免全部落入 "other" 而触发品类集中度上限
+    knife_a, knife_b, knife_c = "★ Knife | A", "★ Knife | B", "★ Knife | C"
+    rifle_mid, skin_low = "AK-47 | Mid", "Glock-18 | Low"
+    case_cheap, glove_hi, bad_trap = "Case | Cheap", "Gloves | Hi", "P250 | Trap"
     close_map = {
-        "knife_a": 700.0,
-        "knife_b": 800.0,
-        "knife_c": 900.0,
-        "rifle_mid": 200.0,
-        "skin_low": 75.0,
-        "case_cheap": 25.0,
-        "glove_hi": 1500.0,
-        "bad_trap": 40.0,
+        knife_a: 700.0,
+        knife_b: 800.0,
+        knife_c: 900.0,
+        rifle_mid: 200.0,
+        skin_low: 75.0,
+        case_cheap: 25.0,
+        glove_hi: 1500.0,
+        bad_trap: 40.0,
     }
     candidates = [
-        ("knife_a", {"p_up": 0.78, "edge": 0.28, "exp_ret": 0.08, "vol": 0.03, "driver": "k1"}),
-        ("knife_b", {"p_up": 0.77, "edge": 0.27, "exp_ret": 0.078, "vol": 0.03, "driver": "k2"}),
-        ("knife_c", {"p_up": 0.76, "edge": 0.26, "exp_ret": 0.075, "vol": 0.03, "driver": "k3"}),
-        ("rifle_mid", {"p_up": 0.74, "edge": 0.24, "exp_ret": 0.07, "vol": 0.03, "driver": "r1"}),
-        ("skin_low", {"p_up": 0.73, "edge": 0.23, "exp_ret": 0.068, "vol": 0.03, "driver": "s1"}),
-        ("case_cheap", {"p_up": 0.72, "edge": 0.22, "exp_ret": 0.065, "vol": 0.03, "driver": "c1"}),
-        ("glove_hi", {"p_up": 0.71, "edge": 0.21, "exp_ret": 0.06, "vol": 0.03, "driver": "g1"}),
-        ("bad_trap", {"p_up": 0.65, "edge": 0.15, "exp_ret": 0.005, "vol": 0.03, "driver": "neg"}),
+        (knife_a, {"p_up": 0.78, "edge": 0.28, "exp_ret": 0.08, "vol": 0.03, "driver": "k1"}),
+        (knife_b, {"p_up": 0.77, "edge": 0.27, "exp_ret": 0.078, "vol": 0.03, "driver": "k2"}),
+        (knife_c, {"p_up": 0.76, "edge": 0.26, "exp_ret": 0.075, "vol": 0.03, "driver": "k3"}),
+        (rifle_mid, {"p_up": 0.74, "edge": 0.24, "exp_ret": 0.07, "vol": 0.03, "driver": "r1"}),
+        (skin_low, {"p_up": 0.73, "edge": 0.23, "exp_ret": 0.068, "vol": 0.03, "driver": "s1"}),
+        (case_cheap, {"p_up": 0.72, "edge": 0.22, "exp_ret": 0.065, "vol": 0.03, "driver": "c1"}),
+        (glove_hi, {"p_up": 0.71, "edge": 0.21, "exp_ret": 0.06, "vol": 0.03, "driver": "g1"}),
+        (bad_trap, {"p_up": 0.65, "edge": 0.15, "exp_ret": 0.005, "vol": 0.03, "driver": "neg"}),
     ]
     cfg = AutopilotConfig(
         initial_capital=8000.0,
@@ -567,8 +610,8 @@ def test_plan_diversified_buys_spreads_tiers_and_recycles_cash() -> None:
     total_spent = sum(cost for _, _, cost, _, _ in plan)
     total_units = sum(qty for _, _, _, _, qty in plan)
 
-    assert "bad_trap" not in ids  # negative expected net return skipped
-    assert tiers == {_price_tier_bucket(p) for k, p in close_map.items() if k != "bad_trap"}
+    assert bad_trap not in ids  # negative expected net return skipped
+    assert tiers == {_price_tier_bucket(p) for k, p in close_map.items() if k != bad_trap}
     assert len(tiers) == 5  # covers all 5 distinct price tiers
     assert len(plan) >= 6  # buys broadly instead of only 3 knives
     assert total_units >= 15  # buys many units via cash recycling

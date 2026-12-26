@@ -4,6 +4,9 @@ scipy>=1.11
 pandas>=2.1
 scikit-learn>=1.4
 statsmodels>=0.14
+# Required for AES-256-GCM secret vault (SteamDT / C5 keys); without it secret_store
+# silently falls back to a non-standard HMAC-CTR construction.
+cryptography>=42.0
 
 # Testing (optional in production container)
 pytest>=8.0

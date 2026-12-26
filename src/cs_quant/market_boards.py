@@ -181,19 +181,20 @@ def compute_all_boards(
 ) -> dict[str, Any]:
     """计算五大真实当前榜单（Top 10）与五大预测未来 7 天榜单（Top 10）。"""
     rows: list[dict[str, Any]] = []
-    latest_date = ""
     raw_feats: dict[str, list[float]] = {}
+    latest_date = max((recs[-1].date.isoformat() for recs in grouped.values() if recs), default="")
 
     for iid, recs in grouped.items():
         if len(recs) < 2:
+            continue
+        if recs[-1].date.isoformat() != latest_date:
+            # 停更/退市标的不得混入「当前榜单」与横截面预测，避免用陈旧价格冒充今日行情
             continue
         p_now = float(recs[-1].price)
         p_prev = float(recs[-2].price)
         if p_now <= 0 or p_prev <= 0:
             continue
         d_iso = recs[-1].date.isoformat()
-        if d_iso > latest_date:
-            latest_date = d_iso
 
         r1 = (p_now - p_prev) / p_prev
         r7 = (p_now - float(recs[-8].price)) / float(recs[-8].price) if len(recs) >= 8 and recs[-8].price > 0 else r1

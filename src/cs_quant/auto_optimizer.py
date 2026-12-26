@@ -46,12 +46,17 @@ from .models import create_model
 DEFAULT_STATE_FILE = DATA_DIR / "model_state.json"
 DEFAULT_HISTORY_FILE = DATA_DIR / "optimizer_history.jsonl"
 
-#: 单个模型至少需要这么多已到期预测，才允许调整其权重或收缩系数。
-MIN_MATURED_FOR_ADAPT = 8
+#: 单个模型至少需要这么多条「实时前瞻且已到期」的预测，才允许调整其权重或收缩系数。
+#: 旧版为 8——8 个重叠样本的 t 值几乎全是噪声，不足以驱动任何生产参数。
+MIN_MATURED_FOR_ADAPT = 20
 #: 递归自优化自动执行周期（严格每 2 周 / 14 天执行一次，避免短期噪声过拟合）。
 AUTO_OPT_INTERVAL_DAYS = 14
 #: 方向子模型（LR/HGB/ET）根据模拟/实盘平仓结果微调权重的最小真实 T+7 样本门槛。
-MIN_JOURNAL_TRADES_FOR_ADAPT = 20
+MIN_JOURNAL_TRADES_FOR_ADAPT = 40
+#: 样本外验证集最少笔数；不足则拒绝更新权重（防止 4~6 笔验证集决定生产参数）。
+MIN_VALIDATION_ROWS = 8
+#: 新权重在验证集上的加权 Brier 至少需改善这么多才算「真实改进」。
+MIN_BRIER_IMPROVEMENT = 0.002
 #: 方向子模型先验权重（与严格 5,460 样本消融验证结果一致）。
 DEFAULT_DIRECTION_WEIGHTS: dict[str, float] = {"lr": 0.45, "hgb": 0.30, "et": 0.25}
 #: 保形区间倍数 k 的贝叶斯先验等效样本数。
@@ -185,8 +190,26 @@ def compute_direction_weights_from_journal(
     # 时序 70/30 切分：避免拿全样本拟合再自吹改善
     split = max(10, int(n * 0.7))
     train_rows, val_rows = valid[:split], valid[split:]
-    if len(val_rows) < 4:
-        val_rows = valid
+    if len(val_rows) < MIN_VALIDATION_ROWS:
+        return {
+            "status": "kept_previous_no_gain",
+            "applied": False,
+            "sample_count": n,
+            "autopilot_samples": autopilot_cnt,
+            "real_desk_samples": real_desk_cnt,
+            "min_samples": min_samples,
+            "samples_needed": 0,
+            "weights": prior,
+            "prev_weights": prior,
+            "validation_rows": len(val_rows),
+            "min_validation_rows": MIN_VALIDATION_ROWS,
+            "win_rate": win_rate,
+            "avg_net_return": avg_ret,
+            "message": (
+                f"样本外验证集仅 {len(val_rows)} 笔（需 ≥{MIN_VALIDATION_ROWS} 笔），"
+                "统计上无法区分真实改进与噪声，暂保留先验权重"
+            ),
+        }
 
     tr_y = [x["y"] for x in train_rows]
     tr_w = [x["w"] for x in train_rows]
@@ -217,7 +240,7 @@ def compute_direction_weights_from_journal(
         elif win_rate >= 0.65 and (avg_ret or 0.0) > 0.03:
             suggested_th = 0.11
 
-    if new_brier <= old_brier - 1e-4:
+    if new_brier <= old_brier - MIN_BRIER_IMPROVEMENT:
         return {
             "status": "accepted",
             "applied": True,
@@ -228,6 +251,7 @@ def compute_direction_weights_from_journal(
             "samples_needed": 0,
             "weights": cand_w,
             "prev_weights": prior,
+            "validation_rows": len(val_rows),
             "train_brier": {k: round(v, 5) for k, v in brier_tr.items()},
             "val_brier_old": round(old_brier, 5),
             "val_brier_new": round(new_brier, 5),
@@ -248,13 +272,17 @@ def compute_direction_weights_from_journal(
         "weights": prior,
         "candidate_weights": cand_w,
         "prev_weights": prior,
+        "validation_rows": len(val_rows),
         "train_brier": {k: round(v, 5) for k, v in brier_tr.items()},
         "val_brier_old": round(old_brier, 5),
         "val_brier_new": round(new_brier, 5),
         "win_rate": win_rate,
         "avg_net_return": avg_ret,
         "suggested_buy_threshold": suggested_th,
-        "message": f"候选权重样本外加权 Brier ({new_brier:.4f}) 未优于旧权重 ({old_brier:.4f})，已防过拟合保留旧版",
+        "message": (
+            f"候选权重样本外加权 Brier ({new_brier:.4f}) 未比旧权重 ({old_brier:.4f}) "
+            f"改善至少 {MIN_BRIER_IMPROVEMENT:.3f}，已防过拟合保留旧版"
+        ),
     }
 
 
@@ -421,7 +449,7 @@ def run_optimization_cycle(
             prefer_real=(source_bucket == "real"),
         )
 
-    summary = summarize_tracking(
+    all_summary = summarize_tracking(
         ledger_path=ledger_path,
         actual_index=actual_index,
         data_file=data_file,
@@ -429,21 +457,47 @@ def run_optimization_cycle(
         real_retention_path=real_retention_path,
         paired_path=paired_path,
     )
-    leaderboard = summary["leaderboard"]
-    resids_by_model: dict[str, list[float]] = summary.pop("_normalized_residuals_by_model", {})
+    all_resids: dict[str, list[float]] = all_summary.pop("_normalized_residuals_by_model", {})
+    live_summary = summarize_tracking(
+        ledger_path=ledger_path,
+        actual_index=actual_index,
+        data_file=data_file,
+        source_bucket=source_bucket,
+        real_retention_path=real_retention_path,
+        paired_path=paired_path,
+        origin="live",
+    )
+    live_resids: dict[str, list[float]] = live_summary.pop("_normalized_residuals_by_model", {})
+    all_leaderboard = all_summary["leaderboard"]
+    live_leaderboard = live_summary["leaderboard"]
 
     state = load_model_state(state_path)
     prev_bucket = state.get("buckets", {}).get(source_bucket)
     prev_version = int(prev_bucket.get("version", 0)) if isinstance(prev_bucket, dict) else 0
     prev_mape = float(prev_bucket.get("weighted_mape", 0.0)) if isinstance(prev_bucket, dict) else None
 
-    if not leaderboard:
+    if not all_leaderboard:
         return {
             "ok": False,
             "source_bucket": source_bucket,
             "reason": f"数据源「{source_bucket}」暂无已到期的预测记录，暂不更新模型参数。",
-            "tracking": summary,
+            "tracking": all_summary,
         }
+
+    # 只有「实时前瞻且已到期」的预测才能驱动生产参数；回填/历史重放记录只参与误差展示
+    live_adaptable = [
+        r for r in live_leaderboard if int(r.get("matured_forecasts") or 0) >= MIN_MATURED_FOR_ADAPT
+    ]
+    evidence_status = "live" if live_adaptable else "insufficient_live_evidence"
+    if live_adaptable:
+        leaderboard = live_leaderboard
+        resids_by_model = live_resids
+        summary = live_summary
+    else:
+        # 仅用于展示候选参数；下方证据闸门会拒绝把这些参数写回生效
+        leaderboard = all_leaderboard
+        resids_by_model = all_resids
+        summary = all_summary
 
     weights = _compute_model_weights(leaderboard)
     shrink_overrides: dict[str, float] = {}
@@ -525,6 +579,27 @@ def run_optimization_cycle(
         weighted_edge = float(prev_bucket.get("weighted_edge_vs_rw", weighted_edge))
         recommendations.insert(0, f"防退化闸门：新参数 MAPE 未优于 v{prev_version} ({prev_mape:.2%})，已保留上一版权重。")
 
+    # 证据闸门：没有足够的实时前瞻样本时，回填/历史台账不得改写生产参数
+    if evidence_status != "live":
+        gate_status = "kept_previous_insufficient_live_evidence"
+        prev_dict = prev_bucket if isinstance(prev_bucket, dict) else {}
+        weights = prev_dict.get("model_weights") or {}
+        shrink_overrides = prev_dict.get("shrink_overrides") or {}
+        k_overrides = prev_dict.get("k_overrides") or {}
+        if prev_mape is not None and prev_mape > 0:
+            weighted_mape = prev_mape
+            weighted_edge = float(prev_dict.get("weighted_edge_vs_rw", weighted_edge))
+            equal_mape = float(prev_dict.get("equal_mape", equal_mape))
+            equal_dir_hit = float(prev_dict.get("equal_direction_hit", equal_dir_hit))
+            weighted_dir_hit = float(prev_dict.get("weighted_direction_hit", weighted_dir_hit))
+            rw_mape = float(prev_dict.get("rw_mape", rw_mape))
+        recommendations.insert(
+            0,
+            "证据闸门：实时前瞻到期预测不足（单模型需 ≥"
+            f"{MIN_MATURED_FOR_ADAPT} 条，当前实时到期 {live_summary['matured_forecasts']} 条），"
+            "回填/旧版台账只用于误差展示，本轮不更新生产权重、收缩系数与区间倍数。",
+        )
+
     if not recommendations:
         recommendations.append("当前样本处于合理波动范围，继续积累实盘到期数据以提升置信度。")
 
@@ -547,6 +622,9 @@ def run_optimization_cycle(
         "next_auto_opt_at": next_auto_dt,
         "source_bucket": source_bucket,
         "gate_status": gate_status,
+        "evidence_status": evidence_status,
+        "live_matured_forecasts": live_summary["matured_forecasts"],
+        "all_matured_forecasts": all_summary["matured_forecasts"],
         "matured_forecasts": summary["matured_forecasts"],
         "total_matched_points": summary["total_matched_points"],
         "target_coverage": target_coverage,
@@ -604,7 +682,7 @@ def run_optimization_cycle(
         "version": new_version,
         "retention": retention_report,
         "state": bucket_state,
-        "tracking": summary,
+        "tracking": all_summary,
     }
 
 
@@ -750,6 +828,7 @@ def backfill_ledger_from_records(
                 "horizon": horizon,
                 "data_source": "steamdt_real" if source_bucket == "real" else "local",
                 "data_provenance": {"is_synthetic": source_bucket == "synthetic"},
+                "forecast_origin": "backfill",
                 "annualized_volatility": sigma * sqrt(365.0),
                 "models": models_payload,
             }

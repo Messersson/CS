@@ -27,6 +27,10 @@ FORECAST_LEDGER_FILE = DATA_DIR / "forecast_ledger.jsonl"
 REAL_14D_FILE = DATA_DIR / "real_market_14d.jsonl"
 PAIRED_14D_FILE = DATA_DIR / "paired_14d_dataset.json"
 SNAPSHOTS_FILE = DATA_DIR / "steamdt_snapshots.jsonl"
+DIRECTION_PREDS_FILE = DATA_DIR / "direction_predictions.jsonl"
+MODEL_EXPERIMENTS_FILE = DATA_DIR / "model_experiments.jsonl"
+CALIBRATION_STATE_FILE = DATA_DIR / "calibration_state.json"
+MARKET_DB_FILE = DATA_DIR / "market.sqlite3"
 
 
 def _jsonl_stats(path: Path, date_field: str = "date") -> dict[str, Any]:
@@ -69,6 +73,29 @@ def build_training_data_inventory(*, save_manifest: bool = False) -> dict[str, A
     ledger = _jsonl_stats(FORECAST_LEDGER_FILE, "forecast_date")
     journal = _jsonl_stats(TRADE_JOURNAL_FILE, "exec_date")
     snaps = _jsonl_stats(SNAPSHOTS_FILE, "captured_at")
+    dir_preds = _jsonl_stats(DIRECTION_PREDS_FILE, "as_of")
+    exps = _jsonl_stats(MODEL_EXPERIMENTS_FILE, "as_of")
+    cal_kb = round(CALIBRATION_STATE_FILE.stat().st_size / 1024.0, 1) if CALIBRATION_STATE_FILE.exists() else 0.0
+    cal_active = 0
+    if CALIBRATION_STATE_FILE.exists():
+        try:
+            cal_obj = json.loads(CALIBRATION_STATE_FILE.read_text(encoding="utf-8"))
+            cal_active = len((cal_obj.get("active") or {}) if isinstance(cal_obj, dict) else {})
+        except (OSError, json.JSONDecodeError):
+            cal_active = 0
+    db_kb = round(MARKET_DB_FILE.stat().st_size / 1024.0, 1) if MARKET_DB_FILE.exists() else 0.0
+    db_rows = 0
+    if MARKET_DB_FILE.exists():
+        import sqlite3
+
+        try:
+            conn = sqlite3.connect(f"file:{MARKET_DB_FILE}?mode=ro", uri=True, timeout=1.5)
+            try:
+                db_rows = int(conn.execute("SELECT COUNT(*) FROM kline_daily").fetchone()[0])
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            db_rows = 0
     paired_kb = round(PAIRED_14D_FILE.stat().st_size / 1024.0, 1) if PAIRED_14D_FILE.exists() else 0.0
 
     h30m = get_30m_history_summary(path=HISTORY_30M_FILE)
@@ -151,6 +178,50 @@ def build_training_data_inventory(*, save_manifest: bool = False) -> dict[str, A
             "date_min": snaps["date_min"],
             "date_max": snaps["date_max"],
             "retention": "持续追加",
+            "fed_to_optimizer": True,
+        },
+        {
+            "key": "direction_predictions",
+            "label": "在线方向概率台账（监控）",
+            "file": "data/direction_predictions.jsonl",
+            "rows": dir_preds["rows"],
+            "size_kb": dir_preds["size_kb"],
+            "date_min": dir_preds["date_min"],
+            "date_max": dir_preds["date_max"],
+            "retention": "滚动 180 天",
+            "fed_to_optimizer": True,
+        },
+        {
+            "key": "model_experiments",
+            "label": "模型拟合与校准实验日志",
+            "file": "data/model_experiments.jsonl",
+            "rows": exps["rows"],
+            "size_kb": exps["size_kb"],
+            "date_min": exps["date_min"],
+            "date_max": exps["date_max"],
+            "retention": "持续追加",
+            "fed_to_optimizer": True,
+        },
+        {
+            "key": "calibration_state",
+            "label": "校准器版本状态（冠军门控）",
+            "file": "data/calibration_state.json",
+            "rows": cal_active,
+            "size_kb": cal_kb,
+            "date_min": "",
+            "date_max": "",
+            "retention": "保留最近 50 版",
+            "fed_to_optimizer": True,
+        },
+        {
+            "key": "pit_market_db",
+            "label": "SQLite PIT 时序主库",
+            "file": "data/market.sqlite3",
+            "rows": db_rows,
+            "size_kb": db_kb,
+            "date_min": "",
+            "date_max": "",
+            "retention": "永久追加（WAL）",
             "fed_to_optimizer": True,
         },
     ]

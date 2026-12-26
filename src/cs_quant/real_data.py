@@ -261,6 +261,77 @@ def _file_sig(path: Path) -> tuple[bool, int, int]:
         return (False, 0, 0)
 
 
+def _market_db_path() -> Path:
+    override = os.environ.get("CS_QUANT_MARKET_DB")
+    return Path(override) if override else (DATA_DIR / "market.sqlite3")
+
+
+def _load_pit_daily_records() -> dict[str, list[MarketRecord]]:
+    """从 SQLite PIT 主库读取全部日线最新修订（只读；无库/无表返回空，用于叠加旧 JSON 缓存）。"""
+    path = _market_db_path()
+    if not path.exists():
+        return {}
+    import sqlite3
+
+    rows: list[Any] = []
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                """WITH ranked AS (
+                     SELECT *, ROW_NUMBER() OVER (PARTITION BY item_id, trade_date ORDER BY fetched_at DESC) AS rn
+                     FROM kline_daily
+                   )
+                   SELECT item_id, trade_date, open, high, low, close
+                   FROM ranked WHERE rn=1 ORDER BY item_id, trade_date"""
+            ).fetchall()
+        except sqlite3.Error:
+            rows = []
+    except sqlite3.Error:
+        rows = []
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
+    out: dict[str, list[MarketRecord]] = {}
+    for r in rows:
+        try:
+            rec_date = datetime.strptime(str(r["trade_date"])[:10], "%Y-%m-%d").date()
+        except (ValueError, TypeError):
+            continue
+        close = float(r["close"] or 0.0)
+        if close <= 0:
+            continue
+        op = float(r["open"] or close) or close
+        hi = max(close, op, float(r["high"] or close) or close)
+        lo = min(close, op, float(r["low"] or close) or close)
+        iid = str(r["item_id"])
+        out.setdefault(iid, []).append(
+            MarketRecord(
+                item_id=iid,
+                date=rec_date,
+                price=close,
+                volume=0.0,
+                supply=0.0,
+                rarity="Unknown",
+                sentiment=0.0,
+                steam_index=100.0,
+                open=op,
+                high=hi,
+                low=lo,
+                has_real_volume=False,
+                has_real_supply=False,
+                source="market_sqlite_pit",
+            )
+        )
+    return out
+
+
 def _load_hourly_micro_by_slug(hourly_dir: Path = HOURLY_CACHE_DIR) -> dict[str, tuple[int, dict[str, dict[str, float]]]]:
     """按文件 `(mtime_ns, size)` 缓存聚合后的日内微观结构，避免反复解析几十万根小时线。"""
     out: dict[str, tuple[int, dict[str, dict[str, float]]]] = {}
@@ -321,7 +392,9 @@ def load_real_kline_dataset(
       - 后台同步新增少量文件时仅增量解析改动文件（<0.3s）。
     """
     cache_id = (str(kline_dir.resolve()), str(hourly_dir.resolve()), str(snapshot_file.resolve()))
-    sig = (_dir_sig(kline_dir), _dir_sig(hourly_dir), _file_sig(snapshot_file))
+    db_file = _market_db_path()
+    wal_sig = _file_sig(db_file.with_name(db_file.name + "-wal"))
+    sig = (_dir_sig(kline_dir), _dir_sig(hourly_dir), _file_sig(snapshot_file), _file_sig(db_file), wal_sig)
     with _REAL_DATA_LOCK:
         hit = _DATASET_CACHE.get(cache_id)
         if hit is not None and hit[0] == sig:
@@ -333,10 +406,6 @@ def load_real_kline_dataset(
 
         grouped: dict[str, list[MarketRecord]] = {}
         summaries: list[RealDataItemSummary] = []
-
-        if not kline_dir.exists():
-            _DATASET_CACHE[cache_id] = (sig, grouped, summaries)
-            return grouped, summaries
 
         # 同一标的如果同时存在 type=2（365日）与旧 type=1（91日），优先选 type=2（行数更多、真实日 OHLC）
         best_file_by_slug: dict[str, tuple[int, int, Path, list[dict[str, Any]]]] = {}
@@ -497,6 +566,74 @@ def load_real_kline_dataset(
                     has_real_supply=any_real_sup,
                 )
             )
+
+        # PIT 叠加：market.sqlite3 中 collector 增量维护的日线覆盖/补充旧 JSON 缓存
+        try:
+            pit_grouped = _load_pit_daily_records()
+        except Exception:
+            pit_grouped = {}
+        if pit_grouped:
+            from dataclasses import replace as _dc_replace
+
+            summary_idx = {s.item_id: idx for idx, s in enumerate(summaries)}
+            for iid in sorted(pit_grouped):
+                pit_recs = pit_grouped[iid]
+                prev_recs = grouped.get(iid)
+                if prev_recs:
+                    by_date = {r.date: r for r in prev_recs}
+                    for rec in pit_recs:
+                        prev = by_date.get(rec.date)
+                        if prev is not None:
+                            # 保留旧记录里的成交量/供给/小时线微观字段，仅更新 PIT 的 OHLC
+                            by_date[rec.date] = _dc_replace(
+                                prev, price=rec.price, open=rec.open, high=rec.high, low=rec.low
+                            )
+                        else:
+                            by_date[rec.date] = rec
+                    records = [by_date[d] for d in sorted(by_date)]
+                else:
+                    records = pit_recs
+                if not records:
+                    continue
+                grouped[iid] = records
+                first_p = records[0].price
+                last_p = records[-1].price
+                tot_ret = (last_p - first_p) / first_p if first_p > 0 else 0.0
+                if iid in summary_idx:
+                    old = summaries[summary_idx[iid]]
+                    summaries[summary_idx[iid]] = RealDataItemSummary(
+                        item_id=iid,
+                        file_name=old.file_name,
+                        rows=len(records),
+                        hourly_bars=old.hourly_bars,
+                        first_date=records[0].date.isoformat(),
+                        last_date=records[-1].date.isoformat(),
+                        last_close=round(last_p, 2),
+                        total_return=round(tot_ret, 4),
+                        snapshot_count=old.snapshot_count,
+                        has_ohlc=old.has_ohlc or any(r.high > r.low or r.open != r.price for r in records[-30:]),
+                        has_hourly_micro=old.has_hourly_micro,
+                        has_real_volume=old.has_real_volume,
+                        has_real_supply=old.has_real_supply,
+                    )
+                else:
+                    summaries.append(
+                        RealDataItemSummary(
+                            item_id=iid,
+                            file_name="market.sqlite3",
+                            rows=len(records),
+                            hourly_bars=0,
+                            first_date=records[0].date.isoformat(),
+                            last_date=records[-1].date.isoformat(),
+                            last_close=round(last_p, 2),
+                            total_return=round(tot_ret, 4),
+                            snapshot_count=snap_counts.get(iid, 0),
+                            has_ohlc=True,
+                            has_hourly_micro=False,
+                            has_real_volume=False,
+                            has_real_supply=False,
+                        )
+                    )
 
         _DATASET_CACHE[cache_id] = (sig, grouped, summaries)
         return grouped, summaries

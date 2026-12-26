@@ -156,10 +156,16 @@ def _load_raw(path: Path = DEFAULT_LLM_CONFIG_FILE) -> dict[str, Any]:
 
 
 def _save_raw(data: dict[str, Any], path: Path = DEFAULT_LLM_CONFIG_FILE) -> None:
+    import os
+
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
 
 
 def _public_profile(p: dict[str, Any], active_id: str | None) -> dict[str, Any]:

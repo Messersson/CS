@@ -25,7 +25,7 @@ def test_spread_history_archive_and_dedup(tmp_path: Path) -> None:
 
 def test_training_data_inventory_shape() -> None:
     inv = build_training_data_inventory(save_manifest=False)
-    assert inv["source_count"] == 7
+    assert inv["source_count"] == 11
     keys = {s["key"] for s in inv["sources"]}
     assert {
         "real_market_14d",
@@ -35,5 +35,9 @@ def test_training_data_inventory_shape() -> None:
         "platform_spreads",
         "ai_trade_journal",
         "steamdt_snapshots",
+        "direction_predictions",
+        "model_experiments",
+        "calibration_state",
+        "pit_market_db",
     }.issubset(keys)
     assert inv["total_size_kb"] >= 0

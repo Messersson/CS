@@ -20,7 +20,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 from math import log, sqrt
 from pathlib import Path
-from statistics import mean, pstdev
+from statistics import mean, pstdev, stdev
 from typing import Any
 
 from .config import DATA_DIR, DEFAULT_DATA_FILE
@@ -362,8 +362,14 @@ def record_forecast_run(
     ledger_path: Path = DEFAULT_LEDGER_FILE,
     dedupe_same_day: bool = True,
     retention_days: int | None = DEFAULT_RETENTION_DAYS,
+    origin: str | None = None,
 ) -> int:
-    """将一次预测的全部模型曲线追加写入 JSONL 账本，并自动执行 14 天滚动保留清理。"""
+    """将一次预测的全部模型曲线追加写入 JSONL 账本，并自动执行 14 天滚动保留清理。
+
+    ``origin`` 区分「实时前瞻预测（live）」与「批量回填/历史重放（backfill）」：
+    - 实时预测是真正的前瞻证据，可用于闭环优化；
+    - 回填预测仅用于展示误差，不得驱动生产参数更新；两者同键也不互相去重。
+    """
     item_id = str(payload.get("item_id") or "").strip()
     as_of_date = str(payload.get("as_of_price_date") or "")[:10]
     anchor_price = float(payload.get("last_price") or 0.0)
@@ -371,6 +377,7 @@ def record_forecast_run(
     models = payload.get("models") or []
     if not item_id or not as_of_date or anchor_price <= 0 or not models:
         return 0
+    origin_val = str(origin or payload.get("forecast_origin") or "live").strip().lower() or "live"
 
     provenance = payload.get("data_provenance") or {}
     bucket = _source_bucket(
@@ -381,7 +388,7 @@ def record_forecast_run(
     if sigma_daily <= 1e-6:
         sigma_daily = 0.02
 
-    existing_keys: set[tuple[str, str, int, str, str]] = set()
+    existing_keys: set[tuple[str, str, int, str, str, str]] = set()
     if dedupe_same_day and ledger_path.exists():
         with ledger_path.open("r", encoding="utf-8") as fh:
             for line in fh:
@@ -399,6 +406,7 @@ def record_forecast_run(
                         int(row.get("horizon") or 0),
                         str(row.get("model_id") or ""),
                         str(row.get("source_bucket") or ""),
+                        str(row.get("origin") or "legacy"),
                     )
                 )
 
@@ -413,7 +421,7 @@ def record_forecast_run(
             points = model.get("forecast") or []
             if not model_id or not points:
                 continue
-            key = (item_id, as_of_date, horizon, model_id, bucket)
+            key = (item_id, as_of_date, horizon, model_id, bucket, origin_val)
             if dedupe_same_day and key in existing_keys:
                 continue
             clean_points = [
@@ -438,6 +446,7 @@ def record_forecast_run(
                 "model_id": model_id,
                 "model_name": str(model.get("name") or model_id),
                 "source_bucket": bucket,
+                "origin": origin_val,
                 "data_source": str(payload.get("data_source") or ""),
                 "sigma_daily": round(sigma_daily, 6),
                 "interval_k": round(float(model.get("interval_k") or 2.2), 4),
@@ -460,6 +469,7 @@ def load_ledger(
     source_bucket: str | None = None,
     item_id: str | None = None,
     model_id: str | None = None,
+    origin: str | None = None,
 ) -> list[dict[str, Any]]:
     if not ledger_path.exists():
         return []
@@ -478,6 +488,8 @@ def load_ledger(
             if item_id and row.get("item_id") != item_id:
                 continue
             if model_id and row.get("model_id") != model_id:
+                continue
+            if origin and str(row.get("origin") or "legacy") != origin:
                 continue
             rows.append(row)
     return rows
@@ -631,15 +643,20 @@ def summarize_tracking(
     source_bucket: str | None = None,
     real_retention_path: Path = REAL_RETENTION_FILE,
     paired_path: Path = PAIRED_RETENTION_FILE,
+    origin: str | None = None,
 ) -> dict[str, Any]:
-    """汇总 2 周保留窗口内全部预测记录的真实误差统计、排行榜与分步长曲线。"""
-    entries = load_ledger(ledger_path, source_bucket=source_bucket)
+    """汇总 2 周保留窗口内预测记录的真实误差统计、排行榜与分步长曲线。
+
+    ``origin="live"`` 可只统计实时前瞻预测（排除批量回填/旧版无标记记录）。
+    """
+    entries = load_ledger(ledger_path, source_bucket=source_bucket, origin=origin)
     if actual_index is None:
         actual_index = load_actual_price_index(
             data_file=data_file, real_retention_path=real_retention_path
         )
 
     per_model: dict[str, list[dict[str, Any]]] = {}
+    per_model_dates: dict[str, list[str]] = {}
     per_step: dict[int, list[dict[str, Any]]] = {}
     model_names: dict[str, str] = {}
     model_resids: dict[str, list[float]] = {}
@@ -661,6 +678,7 @@ def summarize_tracking(
         mid = str(entry["model_id"])
         model_names[mid] = str(entry.get("model_name") or mid)
         per_model.setdefault(mid, []).append(ev["summary"])
+        per_model_dates.setdefault(mid, []).append(str(entry.get("as_of_date") or ""))
         total_matched_points += len(ev["matched"])
         for pt in ev["matched"]:
             per_step.setdefault(int(pt["step"]), []).append(pt)
@@ -675,19 +693,38 @@ def summarize_tracking(
         avg_rw = mean(rw_mapes)
         edge = (avg_rw - avg_m) / avg_rw if avg_rw > 1e-9 else 0.0
         sd = pstdev(diffs) if len(diffs) > 1 else 0.0
-        t_stat = mean(diffs) / (sd / sqrt(len(diffs))) if sd > 1e-12 else 0.0
-        p_val = one_sided_p_value(t_stat, df=max(1, len(diffs) - 1)) if len(diffs) > 1 else 1.0
+        t_stat_naive = mean(diffs) / (sd / sqrt(len(diffs))) if sd > 1e-12 else 0.0
+        # 按 as_of_date 聚类：同一信号日的横截面多标的、相邻切点高度重叠，
+        # 直接按预测条数算 t 会把有效样本高估数倍；这里用「每个信号日的均值」作为独立观测。
+        dates_for_model = per_model_dates.get(mid) or [""] * len(rows)
+        by_date: dict[str, list[float]] = {}
+        for d_key, diff_v in zip(dates_for_model, diffs):
+            by_date.setdefault(str(d_key), []).append(float(diff_v))
+        cluster_means = [mean(v) for v in by_date.values()]
+        k_clusters = len(cluster_means)
+        if k_clusters >= 2:
+            sd_c = stdev(cluster_means)
+            if sd_c > 1e-12:
+                t_stat = mean(cluster_means) / (sd_c / sqrt(k_clusters))
+            else:
+                cm_mean = mean(cluster_means)
+                t_stat = 6.0 if cm_mean > 0 else (-6.0 if cm_mean < 0 else 0.0)
+        else:
+            t_stat = 0.0
+        p_val = one_sided_p_value(t_stat, df=max(1, k_clusters - 1)) if k_clusters > 1 else 1.0
         leaderboard.append(
             {
                 "model_id": mid,
                 "model_name": model_names.get(mid, mid),
                 "matured_forecasts": len(rows),
+                "independent_dates": k_clusters,
                 "matched_points": sum(r["matched_points"] for r in rows),
                 "mape": round(avg_m, 4),
                 "accuracy": round(1.0 - avg_m, 4),
                 "rw_mape": round(avg_rw, 4),
                 "edge_vs_rw": round(edge, 4),
                 "edge_t_stat": round(t_stat, 3),
+                "edge_t_stat_naive": round(t_stat_naive, 3),
                 "edge_p_value": round(p_val, 4),
                 "bias": round(mean(r["bias"] for r in rows), 4),
                 "win_rate_vs_rw": round(mean(r["win_vs_rw"] for r in rows), 4),
@@ -744,6 +781,7 @@ def summarize_tracking(
         "overall_rw_mape": round(overall_rw, 4),
         "overall_edge_vs_rw": round((overall_rw - overall_mape) / overall_rw if overall_rw > 1e-9 else 0.0, 4),
         "overall_coverage_rate": round(overall_cov, 4),
+        "origin_filter": origin or "all",
         "retention": ret,
         "leaderboard": leaderboard,
         "step_curve": step_curve,

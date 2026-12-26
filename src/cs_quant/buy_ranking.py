@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import DEFAULT_DATA_FILE
+from .arbitrage import protection_risk
 from .costs import DEFAULT_COST_MODEL, CostModel
 from .market_report import MarketFlowRow, build_market_flow_report
 from .risk import (
@@ -747,6 +748,9 @@ def build_real_buy_ranking(
         for iid, recs in grouped.items():
             if not recs:
                 continue
+            if recs[-1].date != as_of:
+                # 停更/退市标的没有当日真实报价，不得进入「当前买入排行」
+                continue
             px = float(close_map.get(iid, recs[-1].price))
             if px <= 0 or not item_matches_focus(iid, px, focus):
                 continue
@@ -785,6 +789,11 @@ def build_real_buy_ranking(
             buy_score_fw, verdict_fw = _score_mode(p_up, wyckoff_score, h_vol, net_fw)
             buy_score_fo, verdict_fo = _score_mode(p_up, wyckoff_score, h_vol, net_fo)
             buy_score_cons, verdict_cons = _score_mode(p_up, wyckoff_score, h_vol, net_cons)
+
+            # T+7 保护期风险：保本跌幅 = 1 - 1/(1+保本涨幅)；对照该品真实日线历史上
+            # 「买入后 7 日内最低价相对买入价的最大跌幅」，看这笔成本线扛不扛得过锁定窗口。
+            t7_breakeven_drop = 1.0 - 1.0 / (1.0 + cost_rate_fo) if cost_rate_fo > 0 else 0.0
+            t7_risk = protection_risk(recs, t7_breakeven_drop, lock_days=7, lookback_days=90)
 
             cat = item_category(iid)
             _plat_cmp = (
@@ -828,6 +837,8 @@ def build_real_buy_ranking(
                     "prob_clear_cost_fee_withdraw": round(prob_clear, 4),
                     "prob_clear_cost_fee_only": round(prob_clear_cost(h_vol, cost_rate_fo), 4),
                     "prob_clear_cost_conservative": round(prob_clear_cost(h_vol, cost_rate_cons), 4),
+                    "t7_breakeven_drop": round(t7_breakeven_drop, 4),
+                    "t7_risk": t7_risk,
                     "suggested_position": round(pos, 4),
                     "risk_level": lvl,
                     "phase": driver,

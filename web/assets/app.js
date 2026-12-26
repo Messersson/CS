@@ -2431,6 +2431,9 @@ function renderAutopilot(ap, mode = "sim") {
       notes.push("提示：托管账户严格从创建当日起算（100% 现金、无任何历史持仓），点击「执行今日 AI 调仓」后才会按今日真实行情建仓；买入后 T+7 冷却期内严禁卖出。");
     }
     if (s.kill_switch_reason) notes.push(s.kill_switch_reason);
+    if (isLive && Math.abs(Number(s.net_external_flows || 0)) > 0.005) {
+      notes.push(`外部资金流净额 ${money(s.net_external_flows)} 已从收益率中剔除：收益/回撤/基准均为时间加权（TWR）口径，初始本金保持 ${money(s.initial_capital)} 不变。`);
+    }
     banner.innerHTML = `<strong>${escapeHtml(headline)}</strong><ul>${notes.map((n) => `<li>${escapeHtml(n)}</li>`).join("")}</ul>`;
   }
 
@@ -2461,7 +2464,7 @@ function renderAutopilot(ap, mode = "sim") {
   byId("apEquityFoot").textContent = useCashOut
     ? `场内 ${money(inPlatEq)} · 钱包 ${money(walletBal)} · 预估提现费 ${money(s.withdraw_fee)}`
     : isLive
-      ? `累计充入 ${money(totalDep)} · 场内 ${money(inPlatEq)} · 钱包 ${money(walletBal)}`
+      ? `累计充入 ${money(totalDep)} · 场内 ${money(inPlatEq)} · 钱包 ${money(walletBal)}${Math.abs(Number(s.net_external_flows || 0)) > 0.005 ? ` · 净外部流 ${money(s.net_external_flows)}（TWR）` : ""}`
       : `初始 ${money(s.initial_capital)}`;
 
   const pnlEl = byId("apNetPnl");
@@ -2503,8 +2506,18 @@ function renderAutopilot(ap, mode = "sim") {
     : `年化 CAGR ${signedPercent(s.cagr)}`;
 
   byId("apMaxDdBadge").textContent = `最大回撤 ${percent(s.max_drawdown)}`;
-  byId("apSharpeSortino").textContent = `${fixed(s.sharpe, 2)} / ${fixed(s.sortino, 2)}`;
-  byId("apExposureFoot").textContent = `平均仓位 ${percent(s.avg_exposure, 1)} · 换手 ${fixed(s.turnover, 2)}x`;
+  const sharpeEl = byId("apSharpeSortino");
+  sharpeEl.textContent = `${fixed(s.sharpe, 2)} / ${fixed(s.sortino, 2)}`;
+  if (s.sharpe_psr != null) {
+    const ciTxt = s.sharpe_ci_low != null && s.sharpe_ci_high != null
+      ? `[${fixed(s.sharpe_ci_low, 2)}, ${fixed(s.sharpe_ci_high, 2)}]`
+      : "--";
+    const mtrl = s.min_track_record_days != null ? `${s.min_track_record_days} 天` : "--";
+    sharpeEl.title = `PSR ${percent(s.sharpe_psr, 0)}（真实 Sharpe>0 的概率） · DSR ${s.sharpe_dsr != null ? percent(s.sharpe_dsr, 0) : "--"}（假设 ${s.dsr_trials ?? 1} 次试验） · 自助法 95% CI ${ciTxt} · 达到 95% 置信所需最少样本 ${mtrl}`;
+  } else {
+    sharpeEl.title = "样本不足或收益无波动，暂无法计算 PSR/DSR/自助法区间";
+  }
+  byId("apExposureFoot").textContent = `平均仓位 ${percent(s.avg_exposure, 1)} · 换手 ${fixed(s.turnover, 2)}x${s.sharpe_psr != null ? ` · PSR ${percent(s.sharpe_psr, 0)}` : ""}`;
 
   byId("apWinRate").textContent = `${s.win_rate === null || s.win_rate === undefined ? "--" : percent(s.win_rate, 1)} (${s.closed_trades ?? 0} 笔)`;
   byId("apProfitFactor").textContent = `${fixed(s.profit_factor, 2)} · ${fixed(s.avg_hold_days, 1)}天`;
@@ -2630,6 +2643,41 @@ function renderAutopilot(ap, mode = "sim") {
     el.addEventListener("click", () => jumpToOverviewItem(el.dataset.apItem));
   });
 
+  // Pending orders (signal generated at close, filled at next bar close)
+  const pendingBuys = ap.pending_buys || [];
+  const pendingSells = ap.pending_sells || [];
+  if (byId("apPendingCountLabel")) {
+    byId("apPendingCountLabel").textContent = `待买 ${pendingBuys.length} 笔 · 待卖 ${pendingSells.length} 笔`;
+  }
+  const pendingRows = [
+    ...pendingBuys.map((o) => ({ ...o, _side: "BUY" })),
+    ...pendingSells.map((o) => ({ ...o, _side: "SELL" })),
+  ];
+  byId("apPendingBody").innerHTML = pendingRows.length
+    ? pendingRows.map((o) => {
+        const isBuy = o._side === "BUY";
+        const sidePill = isBuy
+          ? `<span class="pill pill-live">待买</span>`
+          : `<span class="pill pill-warn">待卖</span>`;
+        const detail = isBuy
+          ? `预算 ${money(o.budget)} · 计划 ${o.planned_qty ?? "--"} 件`
+          : `${o.qty ?? "--"} 件 · 估算 ${o.est_net_return != null ? signedPercent(o.est_net_return) : "--"}`;
+        const reasonLabel = isBuy ? (o.reason || "--") : (AP_REASON_LABELS[o.reason]?.text || o.reason || "--");
+        return `<tr>
+          <td>${sidePill}</td>
+          <td><span class="clickable-item" data-ap-item="${escapeHtml(o.item_id)}" title="${escapeHtml(o.item_id)}">${escapeHtml(itemName(o.item_id))}</span></td>
+          <td>${escapeHtml(o.signal_date || "--")}</td>
+          <td class="is-num">${money(o.mark_price ?? o.ref_price)}</td>
+          <td><span class="card-sub">${escapeHtml(detail)}</span></td>
+          <td><span class="card-sub">${escapeHtml(localizeText(reasonLabel))}</span></td>
+          <td><span class="pill">下一交易日收盘</span></td>
+        </tr>`;
+      }).join("")
+    : `<tr><td colspan="7" class="table-empty">暂无待成交挂单（信号收盘生成，将于下一交易日收盘价成交）</td></tr>`;
+  byId("apPendingBody").querySelectorAll("[data-ap-item]").forEach((el) => {
+    el.addEventListener("click", () => jumpToOverviewItem(el.dataset.apItem));
+  });
+
   // Closed Trades
   const trades = ap.trades || [];
   byId("apTradesCountLabel").textContent = `${trades.length} 笔已平仓交易`;
@@ -2662,7 +2710,7 @@ function renderAutopilot(ap, mode = "sim") {
     ? watch.map((w) => {
         const edge = Number(w.edge || 0);
         const cls = edge > 0 ? "is-up" : edge < 0 ? "is-down" : "";
-        return `<div class="quote-card" style="cursor:pointer" data-ap-item="${escapeHtml(w.item_id)}" title="${escapeHtml(w.item_id)}">
+        return `<div class="quote-card" style="cursor:pointer" data-ap-item="${escapeHtml(w.item_id)}" title="${escapeHtml(w.item_id)}${w.p_up_raw != null ? ` · 原始分 ${percent(w.p_up_raw, 1)} · 校准 ${escapeHtml(w.calibration_method || "none")}${w.regime ? ` · 市场状态 ${escapeHtml(w.regime)}` : ""}` : ""}">
           <b>${escapeHtml(itemName(w.item_id))}</b>
           <strong class="${cls}">P=${percent(w.p_up, 1)}</strong>
           <small>现价 ${money(w.last_price)} · ${escapeHtml(w.driver || "")}</small>
@@ -2676,6 +2724,101 @@ function renderAutopilot(ap, mode = "sim") {
   drawAutopilotEquityChart(ap);
   drawAutopilotDdChart(ap);
   loadAutopilotJournal();
+  loadCalibrationMonitor();
+}
+
+async function loadCalibrationMonitor(force = false) {
+  const bodyEl = byId("calMonitorBody");
+  if (!bodyEl) return;
+  try {
+    const res = await fetch(`/api/calibration/monitor?window_days=90&limit=8${force ? `&_=${Date.now()}` : ""}`);
+    const data = await res.json();
+    if (!data || !data.ok) return;
+    const mon = data.monitor || {};
+    const verdictEl = byId("calMonitorVerdict");
+    const evalN = Number(mon.evaluated || 0);
+    if (byId("calMonitorMeta")) {
+      const exp = (data.experiments || [])[0];
+      const expTxt = exp
+        ? ` · 最近拟合 ${escapeHtml(String(exp.as_of || ""))}（${escapeHtml(String(exp.engine || ""))}，校准 ${escapeHtml(String((exp.calibration || {}).method || "none"))}${(exp.calibration || {}).stratified ? `/${escapeHtml(String((exp.calibration || {}).state_key || "trend"))}` : ""}，样本外 ${exp.calibration_samples ?? "--"}${exp.calibration_version ? `，v${exp.calibration_version} ${escapeHtml(String(exp.calibration_decision || ""))}` : ""}）`
+        : "";
+      const activeCal = ((data.calibrator || {}).active || [])[0];
+      const verTxt = activeCal
+        ? ` · 线上校准器 v${activeCal.version}（${escapeHtml(String((activeCal.summary || {}).method || "none"))}${(activeCal.summary || {}).state_key ? `/${escapeHtml(String(activeCal.summary.state_key))}` : ""}）`
+        : "";
+      byId("calMonitorMeta").textContent = `实盘全横截面概率台账 → 到期按真实收盘结果评估；窗口 ${mon.window_days ?? 90} 天${verTxt}${expTxt}`;
+    }
+    if (verdictEl) {
+      const action = (mon.promotion || {}).action;
+      if (!evalN) {
+        verdictEl.textContent = "等待到期样本";
+        verdictEl.className = "pill";
+      } else if (action === "review_recalibration") {
+        verdictEl.textContent = "建议复核校准器";
+        verdictEl.className = "pill pill-warn";
+      } else if (!mon.ready) {
+        verdictEl.textContent = `样本不足（${evalN}/${mon.min_samples ?? 30}）`;
+        verdictEl.className = "pill";
+      } else {
+        verdictEl.textContent = "生产概率领先";
+        verdictEl.className = "pill pill-live";
+      }
+      verdictEl.title = (mon.promotion || {}).reason || "";
+    }
+    byId("calMonitorN").textContent = evalN ? `${evalN} 条 · ${mon.dates ?? 0} 个信号日` : "--";
+    const tag = evalN ? "" : "等待样本";
+    byId("calMonitorBrier").textContent = evalN
+      ? `${fixed(mon.brier_champion, 4)} / ${fixed(mon.ece_champion, 4)}`
+      : "--";
+    byId("calMonitorRawBrier").textContent = evalN ? fixed(mon.brier_raw, 4) : "--";
+    byId("calMonitorGap").textContent = evalN
+      ? `${percent(mon.mean_pred, 1)} / ${percent(mon.mean_actual, 1)}`
+      : "--";
+    byId("calMonitorSlope").textContent = evalN
+      ? (mon.calibration_slope != null ? fixed(mon.calibration_slope, 2) : "--（样本不足）")
+      : "--";
+    byId("calMonitorSkill").textContent = evalN && mon.brier_skill_score != null
+      ? signedPercent(mon.brier_skill_score)
+      : "--";
+    const cmpByKey = {};
+    for (const c of mon.champion_challenger || []) cmpByKey[c.challenger] = c;
+    const verdictLabel = {
+      champion_better: "冠军显著更优",
+      challenger_better: "挑战者显著更优",
+      tie: "无显著差异",
+      insufficient_samples: "样本不足",
+    };
+    const rows = mon.models || [];
+    bodyEl.innerHTML = rows.length
+      ? rows.map((m) => {
+          const cmp = cmpByKey[m.key];
+          let note = "--";
+          if (m.key === "champion") note = "生产概率";
+          else if (cmp) {
+            const d = cmp.delta_brier != null ? `${cmp.delta_brier >= 0 ? "+" : ""}${fixed(cmp.delta_brier, 4)}` : "--";
+            note = `${verdictLabel[cmp.verdict] || cmp.verdict || "--"}（ΔBrier ${d}）`;
+          }
+          const gapCls = m.gap == null ? "" : Math.abs(Number(m.gap)) > 0.05 ? "is-down" : "";
+          return `<tr>
+            <td>${escapeHtml(m.label || m.key)}</td>
+            <td class="is-num">${m.n ?? "--"}</td>
+            <td class="is-num">${fixed(m.brier, 4)}</td>
+            <td class="is-num">${fixed(m.ece, 4)}</td>
+            <td class="is-num">${m.mean_pred != null ? percent(m.mean_pred, 1) : "--"}</td>
+            <td class="is-num">${m.mean_actual != null ? percent(m.mean_actual, 1) : "--"}</td>
+            <td class="is-num ${gapCls}">${m.gap != null ? signedPercent(m.gap) : "--"}</td>
+            <td class="is-num">${m.slope != null ? fixed(m.slope, 2) : "--"}</td>
+            <td><span class="card-sub">${escapeHtml(note)}</span></td>
+          </tr>`;
+        }).join("")
+      : `<tr><td colspan="9" class="table-empty">${tag || "暂无到期样本（实盘调仓后需等待预测周期结束）"}</td></tr>`;
+    const notes = mon.notes || [];
+    byId("calMonitorNotes").textContent = notes.length
+      ? notes.join(" · ")
+      : "Brier 越低越好；ECE 衡量概率与实际频率的分箱偏差；校准斜率≈1 表示校准良好，<1 过度自信，>1 信心不足。";
+  } catch (err) {
+    // 静默失败：监控面板不影响主流程
+  }
 }
 
 async function loadAutopilotJournal() {
@@ -3212,6 +3355,7 @@ function wireEvents() {
   byId("apMarkLiveBtn")?.addEventListener("click", markAutopilotLive);
   byId("apResetLiveBtn")?.addEventListener("click", resetAutopilotLive);
   byId("apJournalRefreshBtn")?.addEventListener("click", loadAutopilotJournal);
+  byId("calMonitorRefreshBtn")?.addEventListener("click", () => loadCalibrationMonitor(true));
   byId("apJournalAction")?.addEventListener("change", loadAutopilotJournal);
   byId("apJournalMode")?.addEventListener("change", loadAutopilotJournal);
   byId("closeJdBtn")?.addEventListener("click", () => byId("journalDetailModal")?.classList.remove("is-open"));
@@ -3757,6 +3901,63 @@ async function loadPlatformCompare(itemId, expectedReturn = 0, refresh = false) 
         <td class="is-num">${p.cashable ? percent(p.withdraw_fee_rate, 2) : "--"}</td>
         <td class="is-num"><strong>${p.cashable ? money(p.cash_out_net_sell) : "--"}</strong></td>
         <td>${tags || `<span class="card-sub">${escapeHtml(p.note || "")}</span>`}</td>
+      </tr>`;
+    }).join("");
+  } catch (_) {}
+}
+
+let _arbLatest = null;
+
+async function loadArbitrageBoard() {
+  const body = byId("arbBody");
+  if (!body) return;
+  try {
+    const q = new URLSearchParams({ limit: "12" });
+    const res = await fetchJson(`/api/market/arbitrage?${q.toString()}`);
+    const a = res?.arbitrage;
+    if (!a) return;
+    _arbLatest = a;
+    if (byId("arbRouteCount")) byId("arbRouteCount").textContent = `${a.route_count} 条`;
+    if (byId("arbRouteCountSub")) {
+      byId("arbRouteCountSub").textContent = `${a.items_with_positive}/${a.items_with_quotes} 个有报价标的出现正利润路线`;
+    }
+    if (byId("arbMaxProfit")) byId("arbMaxProfit").textContent = money(a.max_profit);
+    if (byId("arbMaxProfitSub")) byId("arbMaxProfitSub").textContent = `最高利润率 ${percent(a.max_roi, 2)}`;
+    if (byId("arbMedianRoi")) byId("arbMedianRoi").textContent = percent(a.median_roi, 2);
+    if (byId("arbMedianRoiSub")) byId("arbMedianRoiSub").textContent = `中位利润额 ${money(a.median_profit)}`;
+    const lc = a.liquidity_counts || {};
+    if (byId("arbLiqDist")) byId("arbLiqDist").textContent = `高 ${lc["高"] || 0} · 中 ${lc["中"] || 0} · 低 ${lc["低"] || 0}`;
+    if (byId("arbLiqDistSub")) {
+      byId("arbLiqDistSub").textContent = `买入费默认 0 · 已扣卖出费 · T+7 锁定 ${(a.filters && a.filters.lock_days) || 7} 天`;
+    }
+    if (byId("arbFoot")) byId("arbFoot").textContent = a.note || "";
+    const routes = a.routes || [];
+    if (!routes.length) {
+      body.innerHTML = `<tr><td colspan="11" class="table-empty">当前缓存报价下没有扣费后仍为正利润的路线（可先刷新比价或稍后等后台同步）</td></tr>`;
+      return;
+    }
+    body.innerHTML = routes.map((r) => {
+      const risk = r.t7_risk || {};
+      const hasRisk = risk.available !== false && risk.samples;
+      const riskText = hasRisk
+        ? `${risk.verdict} · 破位 ${risk.breach_days}/${risk.samples} 天 · 最差 ${percent(risk.max_drop, 1)}`
+        : "--";
+      const riskCls = risk.verdict === "安全" ? "is-up" : risk.verdict === "高危" ? "is-down" : "";
+      const liq = r.liquidity || {};
+      const age = r.quote_age_minutes == null ? "--" : `${Math.round(r.quote_age_minutes)} 分钟前`;
+      // 保本跌幅：卖出价在 T+7 保护期内可下跌而不亏损的幅度；越小越脆弱
+      return `<tr>
+        <td><strong>${escapeHtml(itemName(r.item_id))}</strong></td>
+        <td>${escapeHtml(r.buy_label || r.buy_platform)}</td>
+        <td class="is-num">${money(r.buy_price)}</td>
+        <td>${escapeHtml(r.sell_label || r.sell_platform)}</td>
+        <td class="is-num">${money(r.sell_price)}</td>
+        <td class="is-num is-up">+${money(r.profit)}</td>
+        <td class="is-num is-up">+${percent(r.roi, 2)}</td>
+        <td class="is-num" title="保本卖价 ${money(r.breakeven_sell_price)}">${percent(r.breakeven_drop, 2)}</td>
+        <td class="${riskCls}" title="${escapeHtml(hasRisk ? `历史破位比例 ${percent(risk.breach_ratio, 1)} · 中位 7 日跌幅 ${percent(risk.median_drop, 1)} · 90 分位 ${percent(risk.p90_drop, 1)}` : "")}">${escapeHtml(riskText)}</td>
+        <td title="${escapeHtml((liq.reasons || []).join("；"))}">${escapeHtml(r.liquidity_grade || "")} <span class="card-sub">${liq.score != null ? liq.score : ""}</span></td>
+        <td class="is-num">${escapeHtml(age)}</td>
       </tr>`;
     }).join("");
   } catch (_) {}
@@ -4664,6 +4865,9 @@ async function init() {
   byId("platCmpRefreshBtn")?.addEventListener("click", () => {
     loadPlatformCompare(byId("itemSelect")?.value || "", 0, true);
   });
+  byId("arbRefreshBtn")?.addEventListener("click", () => {
+    loadArbitrageBoard();
+  });
   byId("itemSelect")?.addEventListener("change", () => {
     loadPlatformCompare(byId("itemSelect")?.value || "", 0, false);
   });
@@ -4709,6 +4913,7 @@ async function init() {
     loadMarketOverview(false);
     await runForecast();
     loadPlatformCompare(byId("itemSelect")?.value || "", 0, false);
+    loadArbitrageBoard();
   } catch (err) {
     setStatus("连接失败");
     renderBanner("warningBox", "初始化失败", err.message || String(err));
