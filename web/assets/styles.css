@@ -780,6 +780,83 @@ body {
   color: var(--brand);
 }
 
+.header-ver-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.ver-pill-action {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  background: var(--surface);
+  border-color: var(--line-strong);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.ver-pill-action:hover:not(:disabled) {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.ver-pill-action:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.ver-pill-action.is-latest {
+  border-color: rgba(25, 195, 125, 0.45);
+  background: rgba(25, 195, 125, 0.12);
+  color: var(--down);
+}
+
+.ver-pill-action.is-ready {
+  border-color: var(--brand);
+  background: var(--brand);
+  color: #fff;
+}
+
+.ver-pill-action.is-ready:hover:not(:disabled) {
+  background: var(--brand-hover);
+  color: #fff;
+}
+
+.ver-pill-github {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line-strong);
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.ver-pill-github:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.github-mark {
+  display: block;
+  flex: 0 0 auto;
+}
+
 .sys-update-notice {
   display: flex;
   align-items: center;
@@ -1826,21 +1903,30 @@ tbody tr:hover td {
    Responsive Breakpoints
    =========================================================================== */
 
-@media (max-width: 1320px) {
+@media (max-width: 1380px) {
   .terminal-header {
-    gap: 10px;
-    padding: 0 12px;
+    gap: 8px;
+    padding: 0 10px;
+  }
+  .brand-title span {
+    display: none;
   }
   .nav-tab {
-    padding: 0 9px;
+    padding: 0 8px;
     font-size: 12.5px;
   }
   .instrument-search {
-    width: 165px;
+    width: 135px;
+  }
+  .btn-search-sm {
+    padding: 0 9px;
+  }
+  .cmd-actions {
+    gap: 6px;
   }
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1120px) {
   .terminal-header {
     height: auto;
     flex-wrap: wrap;

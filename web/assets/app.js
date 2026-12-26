@@ -1468,8 +1468,7 @@ function wireEvents() {
     searchFullCatalogUI(byId("itemSearch")?.value.trim() || "");
   });
   byId("catalogPopoverClose")?.addEventListener("click", hideCatalogPopover);
-  byId("sysCheckUpdateBtn")?.addEventListener("click", checkSystemUpdate);
-  byId("sysApplyUpdateBtn")?.addEventListener("click", applySystemUpdate);
+  byId("sysVersionActionBtn")?.addEventListener("click", handleVersionActionClick);
   document.addEventListener("click", (e) => {
     const pop = byId("catalogPopover");
     const wrap = e.target?.closest?.(".catalog-search-wrap");
@@ -1926,52 +1925,78 @@ function showSysNotice(text, tone = "") {
   byId("sysNoticeCloseBtn")?.addEventListener("click", () => { el.hidden = true; });
 }
 
+let _sysUpdateLatestTag = "";
+
+function setVersionActionState(mode, label = "") {
+  const btn = byId("sysVersionActionBtn");
+  if (!btn) return;
+  btn.dataset.mode = mode;
+  btn.classList.remove("is-ready", "is-latest");
+  if (mode === "checking") {
+    btn.disabled = true;
+    btn.textContent = label || "检查中...";
+  } else if (mode === "update") {
+    btn.disabled = false;
+    btn.classList.add("is-ready");
+    btn.textContent = label || (_sysUpdateLatestTag ? `立即更新 (${_sysUpdateLatestTag})` : "立即更新");
+  } else if (mode === "updating") {
+    btn.disabled = true;
+    btn.classList.add("is-ready");
+    btn.textContent = label || "更新中...";
+  } else if (mode === "latest") {
+    btn.disabled = false;
+    btn.classList.add("is-latest");
+    btn.textContent = label || "已是最新 ✓";
+  } else {
+    btn.disabled = false;
+    btn.textContent = label || "检查版本与更新";
+  }
+}
+
+function handleVersionActionClick() {
+  const btn = byId("sysVersionActionBtn");
+  if (!btn || btn.disabled) return;
+  if (btn.dataset.mode === "update") {
+    applySystemUpdate();
+  } else {
+    checkSystemUpdate();
+  }
+}
+
 async function loadSystemVersion() {
   try {
     const info = await fetchJson("/api/system/version");
     const pill = byId("sysVersionPill");
-    if (pill && info?.current_version) {
-      pill.textContent = `当前版本 v${info.current_version}`;
-      pill.title = `本地提交 ${info.local_commit || "--"} · 分支 ${info.branch || "main"}${info.dirty ? "（有未提交改动）" : ""}`;
-    }
     const repoLink = byId("sysRepoLink");
-    if (repoLink && info?.repo_url) repoLink.href = info.repo_url;
+    if (pill && info?.current_version) {
+      pill.textContent = `v${info.current_version}`;
+    }
+    if (repoLink) {
+      if (info?.repo_url) repoLink.href = info.repo_url;
+      repoLink.title = `GitHub 仓库 · 当前版本 v${info?.current_version || "--"} · 提交 ${info?.local_commit || "--"} · 分支 ${info?.branch || "main"}${info?.dirty ? "（有未提交改动）" : ""}`;
+    }
   } catch (_) {}
 }
 
 async function checkSystemUpdate() {
-  const chkBtn = byId("sysCheckUpdateBtn");
-  const updBtn = byId("sysApplyUpdateBtn");
-  if (chkBtn) {
-    chkBtn.disabled = true;
-    chkBtn.textContent = "检查中...";
-  }
+  setVersionActionState("checking");
   try {
     const d = await fetchJson("/api/system/check-update");
     const pill = byId("sysVersionPill");
-    if (pill && d.current_version) pill.textContent = `当前版本 v${d.current_version}`;
+    if (pill && d.current_version) pill.textContent = `v${d.current_version}`;
     if (d.has_update) {
-      if (updBtn) {
-        updBtn.disabled = false;
-        updBtn.classList.add("is-ready");
-        updBtn.textContent = d.latest_tag ? `立即更新 (${d.latest_tag})` : "立即更新";
-      }
-      showSysNotice(d.message || "发现新版本，可点击「立即更新」", "update");
+      _sysUpdateLatestTag = d.latest_tag || "";
+      setVersionActionState("update", d.latest_tag ? `立即更新 ${d.latest_tag}` : "立即更新");
+      showSysNotice(d.message || "发现新版本，再次点击「立即更新」即可拉取并重启", "update");
     } else {
-      if (updBtn) {
-        updBtn.disabled = true;
-        updBtn.classList.remove("is-ready");
-        updBtn.textContent = "立即更新";
-      }
+      _sysUpdateLatestTag = "";
+      setVersionActionState(d.status === "unreachable" ? "check" : "latest");
       showSysNotice(d.message || `当前已是最新版本 v${d.current_version}`, d.status === "unreachable" ? "warn" : "ok");
     }
   } catch (err) {
+    _sysUpdateLatestTag = "";
+    setVersionActionState("check");
     showSysNotice(`检查更新失败：${err.message || err}`, "warn");
-  } finally {
-    if (chkBtn) {
-      chkBtn.disabled = false;
-      chkBtn.textContent = "检查更新";
-    }
   }
 }
 
@@ -1991,10 +2016,9 @@ async function waitForServerBackOnline(prevVer) {
 }
 
 async function applySystemUpdate() {
-  const updBtn = byId("sysApplyUpdateBtn");
-  if (!updBtn || updBtn.disabled) return;
-  updBtn.disabled = true;
-  updBtn.textContent = "更新中...";
+  const btn = byId("sysVersionActionBtn");
+  if (!btn || btn.disabled) return;
+  setVersionActionState("updating");
   showSysNotice("正在从 GitHub 拉取更新并准备平滑重启...", "update");
   try {
     const { ok, data } = await postJson("/api/system/update", { restart: true });
@@ -2002,17 +2026,15 @@ async function applySystemUpdate() {
       showSysNotice(data.message || "更新成功，正在重启服务...", "ok");
       await waitForServerBackOnline(data.current_version);
     } else if (ok) {
-      updBtn.classList.remove("is-ready");
-      updBtn.textContent = "立即更新";
+      _sysUpdateLatestTag = "";
+      setVersionActionState("latest");
       showSysNotice(data.message || "当前已是最新版本", "ok");
     } else {
-      updBtn.disabled = false;
-      updBtn.textContent = "立即更新";
+      setVersionActionState("update");
       showSysNotice(data.message || "更新失败", "warn");
     }
   } catch (err) {
-    updBtn.disabled = false;
-    updBtn.textContent = "立即更新";
+    setVersionActionState("update");
     showSysNotice(`更新失败：${err.message || err}`, "warn");
   }
 }

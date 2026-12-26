@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.36.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.36.1" />
   </head>
   <body>
     <!-- SkinPan 风格简洁顶部导航栏（56px） -->
@@ -54,21 +54,26 @@
           <button id="themeToggleBtn" class="util-btn util-icon" type="button" title="切换浅色/深色主题">☀</button>
         </div>
         <div class="sys-menu-wrap" id="sysMenuWrap">
-          <button type="button" class="btn btn-ghost btn-sm" id="sysMenuBtn" aria-expanded="false" title="系统状态、API 密钥与版本更新">系统 ▾</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="sysMenuBtn" aria-expanded="false" title="系统状态与 API 密钥">系统 ▾</button>
           <div class="sys-popover sys-popover-header" id="sysPopover" hidden>
             <div class="sys-pop-row"><span>真实标的池</span><span class="pill pill-brand" id="itemPoolPill">真实池 -- 品</span></div>
             <div class="sys-pop-row"><span>分析状态</span><span class="status-dot" id="statusText">初始化</span></div>
             <div class="sys-pop-row"><span>数据来源</span><span class="pill" id="dataSourcePill">加载中</span></div>
             <div class="sys-pop-row"><span>费率规则</span><span class="pill" id="costPill">买0%/卖-- · T+7</span></div>
             <div class="sys-pop-row"><span>模型校准</span><span class="pill pill-brand" id="optVersionPill">闭环校准 v--</span></div>
-            <div class="sys-pop-row"><span>当前版本</span><span class="ver-pill" id="sysVersionPill">v--</span></div>
             <div class="sys-pop-actions">
               <button type="button" class="ver-pill steamdt-key-pill" id="steamdtKeyOpenBtn" title="加密配置 SteamDT OpenAPI 密钥（保存后不可还原查看）">API 密钥</button>
-              <button type="button" class="ver-pill ver-pill-check" id="sysCheckUpdateBtn">检查更新</button>
-              <button type="button" class="ver-pill ver-pill-update" id="sysApplyUpdateBtn" disabled>立即更新</button>
-              <a class="ver-pill ver-pill-repo" id="sysRepoLink" href="https://github.com/Messersson/CS" target="_blank" rel="noopener">GitHub</a>
             </div>
           </div>
+        </div>
+        <div class="header-ver-group">
+          <button type="button" class="ver-pill ver-pill-action" id="sysVersionActionBtn" data-mode="check" title="检查最新版本；发现更新后点击即可拉取并重启">检查版本与更新</button>
+          <a class="ver-pill ver-pill-github" id="sysRepoLink" href="https://github.com/Messersson/CS" target="_blank" rel="noopener" title="前往 GitHub 仓库查看源码与版本记录">
+            <svg class="github-mark" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+            </svg>
+            <span id="sysVersionPill">v--</span>
+          </a>
         </div>
       </div>
     </header>
@@ -1776,6 +1781,6 @@
     <script src="/assets/js/forecast.js?v=1.36.0"></script>
     <script src="/assets/js/autopilot.js?v=1.36.0"></script>
     <script src="/assets/js/realdesk.js?v=1.36.0"></script>
-    <script src="/assets/app.js?v=1.36.0-r2"></script>
+    <script src="/assets/app.js?v=1.36.1"></script>
   </body>
 </html>
