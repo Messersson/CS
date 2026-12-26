@@ -350,6 +350,64 @@ body {
   border-top: 1px solid var(--line);
 }
 
+/* ==================== 干净子页签（告别长页面垂直堆叠） ==================== */
+.subtab-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.subtab-btn {
+  position: relative;
+  height: 36px;
+  padding: 0 14px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 560;
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+
+.subtab-btn:hover {
+  color: var(--ink);
+}
+
+.subtab-btn.is-active {
+  color: var(--brand);
+  font-weight: 700;
+  border-bottom-color: var(--brand);
+}
+
+/* 子视图显隐规则（零 DOM 移动、零 ID 破坏） */
+[data-view="overview"][data-subtab="market"] > [data-ov-tab]:not([data-ov-tab="market"]),
+[data-view="overview"][data-subtab="item"] > [data-ov-tab]:not([data-ov-tab="item"]),
+[data-view="overview"][data-subtab="compare"] > [data-ov-tab]:not([data-ov-tab="compare"]),
+#autopilotRootCard[data-subtab="summary"] > [data-ap-tab]:not([data-ap-tab="summary"]),
+#autopilotRootCard[data-subtab="holdings"] > [data-ap-tab]:not([data-ap-tab="holdings"]),
+#autopilotRootCard[data-subtab="settings"] > [data-ap-tab]:not([data-ap-tab="settings"]),
+#autopilotRootCard[data-subtab="audit"] > [data-ap-tab]:not([data-ap-tab="audit"]) {
+  display: none !important;
+}
+
+/* 买入榜 1280px 宽度紧凑排版，避免最右列被裁切 */
+[data-view="buy"] table th,
+[data-view="buy"] table td {
+  padding: 8px 8px;
+  font-size: 12px;
+}
+
+[data-view="buy"] table td:last-child {
+  white-space: normal;
+  min-width: 110px;
+  max-width: 190px;
+  line-height: 1.35;
+}
+
 .cmd-actions {
   display: flex;
   align-items: center;

@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.33.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.34.0" />
   </head>
   <body>
     <!-- SkinPan 风格简洁顶部导航栏（56px） -->
@@ -106,9 +106,14 @@
     <div id="sysUpdateNotice" class="sys-update-notice" hidden></div>
 
     <main class="shell-main">
-      <!-- ==================== 1. 总览（10秒决策驾驶舱） ==================== -->
-      <section class="view-panel is-visible" data-view="overview">
-        <div class="mkt-overview-strip" id="mktOverviewStrip">
+      <!-- ==================== 1. 行情（拆分为 3 个清爽子视图，告别长滚动堆叠） ==================== -->
+      <section class="view-panel is-visible" data-view="overview" data-subtab="market">
+        <div class="subtab-bar" role="tablist" aria-label="行情视图切换">
+          <button type="button" class="subtab-btn is-active" data-ov-switch="market">市场大盘</button>
+          <button type="button" class="subtab-btn" data-ov-switch="item">单品分析</button>
+          <button type="button" class="subtab-btn" data-ov-switch="compare">比价套利</button>
+        </div>
+        <div class="mkt-overview-strip" id="mktOverviewStrip" data-ov-tab="market">
           <div class="mkt-idx-card">
             <div class="mkt-idx-head">
               <span>CS2 大盘指数 <small class="pill" style="font-size:10px;padding:0 5px">SteamDT 官方</small></span>
@@ -154,7 +159,7 @@
           </div>
         </div>
 
-        <div class="kpi-strip">
+        <div class="kpi-strip" data-ov-tab="item">
           <article class="kpi-tile tone-up" id="kpiDirTile">
             <div class="kpi-label"><span>高置信方向概率</span><span id="kpiDirTier">--</span></div>
             <div class="kpi-value" id="kpiDirProb">--</div>
@@ -177,10 +182,10 @@
           </article>
         </div>
 
-        <div id="warningBox" class="alert-banner" style="display:none"></div>
+        <div id="warningBox" class="alert-banner" style="display:none" data-ov-tab="item"></div>
 
         <!-- 跨平台实时智能比价（买低 · 算卖出手续费与提现费） -->
-        <article class="card plat-cmp-card" id="platformCompareCard" style="margin-bottom:12px">
+        <article class="card plat-cmp-card" id="platformCompareCard" style="margin-bottom:12px" data-ov-tab="compare">
           <div class="card-head" style="margin-bottom:8px">
             <div>
               <h3>跨平台比价</h3>
@@ -214,7 +219,7 @@
         </article>
 
         <!-- 跨平台套利路线（扣费后利润 · T+7 保本跌幅 · 流动性分级；参考 SkinPan 方法论） -->
-        <article class="card plat-cmp-card" id="arbitrageCard" style="margin-bottom:12px">
+        <article class="card plat-cmp-card" id="arbitrageCard" style="margin-bottom:12px" data-ov-tab="compare">
           <div class="card-head" style="margin-bottom:8px">
             <div>
               <h3>套利机会</h3>
@@ -251,7 +256,7 @@
           <div class="card-sub" id="arbFoot" style="margin-top:6px"></div>
         </article>
 
-        <div class="grid-hero">
+        <div class="grid-hero" data-ov-tab="item">
           <article class="card">
             <div class="card-head">
               <div>
@@ -757,7 +762,7 @@
 
       <!-- ==================== 8. AI 托管（模型自主资金分配与真实盈亏追踪） ==================== -->
       <section class="view-panel" data-view="autopilot">
-        <article class="card">
+        <article class="card" id="autopilotRootCard" data-subtab="summary">
           <div class="card-head">
             <div>
               <h3>AI 托管账户</h3>
@@ -776,7 +781,14 @@
             </div>
           </div>
 
-          <div class="capital-bar" style="margin-bottom:10px">
+          <div class="subtab-bar" role="tablist" aria-label="AI 托管视图切换" style="margin:2px 0 12px">
+            <button type="button" class="subtab-btn is-active" data-ap-switch="summary">账户概览</button>
+            <button type="button" class="subtab-btn" data-ap-switch="holdings">持仓与日志</button>
+            <button type="button" class="subtab-btn" data-ap-switch="settings">资金与策略</button>
+            <button type="button" class="subtab-btn" data-ap-switch="audit">监控与台账</button>
+          </div>
+
+          <div class="capital-bar" style="margin-bottom:10px" data-ap-tab="settings">
             <div class="capital-input-group">
               <span class="capital-label">我的初始资产 (¥)</span>
               <input id="apCapital" class="ctrl-input capital-input" type="number" min="100" step="100" placeholder="输入金额，如 10000" />
@@ -793,7 +805,7 @@
             <span class="card-sub">输入后自动记忆并同步至策略回测与模拟实盘重置</span>
           </div>
 
-          <div id="apWalletBar" class="capital-bar" style="margin-bottom:10px;border-color:rgba(59,130,246,0.32)">
+          <div id="apWalletBar" class="capital-bar" style="margin-bottom:10px;border-color:rgba(59,130,246,0.32)" data-ap-tab="settings">
             <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
               <span><small class="card-sub">外部钱包余额</small><br/><b class="mono" id="apWalletBalance">¥0.00</b></span>
               <span><small class="card-sub">累计充入 (0%费)</small><br/><b class="mono" id="apWalletDeposited">¥0.00</b></span>
@@ -808,7 +820,7 @@
             </div>
           </div>
 
-          <div class="toolbar-row" style="margin-bottom:12px">
+          <div class="toolbar-row" style="margin-bottom:12px" data-ap-tab="settings">
             <label><span>决策模型引擎</span>
               <select id="apEngine" class="ctrl-select">
                 <option value="blend" selected>双引擎共振融合 (推荐)</option>
@@ -896,9 +908,9 @@
             <button id="apSaveConfigBtn" class="btn btn-ghost" style="height:30px;padding:0 10px;font-size:12px;align-self:flex-end" type="button" title="把上方参数原地保存到当前持续托管账户（不清空现金与持仓）">保存配置</button>
           </div>
 
-          <div id="apVerdictBanner" class="alert-banner" style="display:none;margin-bottom:12px"></div>
+          <div id="apVerdictBanner" class="alert-banner" style="display:none;margin-bottom:12px" data-ap-tab="summary"></div>
 
-          <div class="ap-kpi-grid" style="margin-bottom:12px">
+          <div class="ap-kpi-grid" style="margin-bottom:12px" data-ap-tab="summary">
             <div class="kpi-tile" id="apTileEquity">
               <div class="kpi-label"><span>账户总资产</span><span id="apWindowLabel">--</span></div>
               <div class="kpi-value" id="apFinalEquity">--</div>
@@ -938,7 +950,7 @@
             <div class="stat-box"><span>T+7 锁定拦截</span><b id="apLockBlocks">--</b></div>
           </div>
 
-          <div class="ap-chart-grid" style="margin-bottom:12px">
+          <div class="ap-chart-grid" style="margin-bottom:12px" data-ap-tab="summary">
             <div class="card ap-subcard">
               <div class="card-head" style="margin-bottom:8px">
                 <div><h3>账户净值 vs 等权基准</h3><span class="card-sub" id="apChartHoverInfo">移动鼠标查看每日资产、现金与持仓数</span></div>
@@ -954,7 +966,7 @@
             </div>
           </div>
 
-          <div class="card ap-subcard" style="margin-bottom:12px">
+          <div class="card ap-subcard" style="margin-bottom:12px" data-ap-tab="summary">
             <div class="card-head" style="margin-bottom:8px">
               <div><h3>费用拆解 &amp; 各平台真实到手盈亏横向对比</h3><span class="card-sub" id="apFeeBasisSub">按同一套 AI 买卖成交核算各平台交易费 + 价差滑点 + 提现手续费</span></div>
               <span class="pill pill-warn" id="apSteamWarnPill" style="display:none">Steam 余额不可直接提现</span>
@@ -981,7 +993,7 @@
             </div>
           </div>
 
-          <div class="grid-2" style="margin-bottom:12px">
+          <div class="grid-2" style="margin-bottom:12px" data-ap-tab="holdings">
             <article class="card ap-subcard">
               <div class="card-head" style="margin-bottom:8px">
                 <div><h3>单饰品盈亏归因排行</h3><span class="card-sub">点击饰品名称跳转总览查看详情</span></div>
@@ -1009,7 +1021,7 @@
             </article>
           </div>
 
-          <div class="card ap-subcard" style="margin-bottom:12px">
+          <div class="card ap-subcard" style="margin-bottom:12px" data-ap-tab="holdings">
             <div class="card-head" style="margin-bottom:8px">
               <div><h3>当前持仓明细（含 CS2 T+7 解锁倒计时）</h3><span class="card-sub" id="apOpenCountLabel">0 笔持仓</span></div>
             </div>
@@ -1027,7 +1039,7 @@
             </div>
           </div>
 
-          <div class="card ap-subcard" style="margin-bottom:12px">
+          <div class="card ap-subcard" style="margin-bottom:12px" data-ap-tab="summary">
             <div class="card-head" style="margin-bottom:8px">
               <div><h3>待成交挂单（信号日 → 下一交易日收盘成交）</h3><span class="card-sub" id="apPendingCountLabel">待买 0 笔 · 待卖 0 笔</span></div>
             </div>
@@ -1044,7 +1056,7 @@
             </div>
           </div>
 
-          <div class="card ap-subcard" style="margin-bottom:12px">
+          <div class="card ap-subcard" style="margin-bottom:12px" data-ap-tab="audit">
             <div class="card-head" style="margin-bottom:8px">
               <div>
                 <h3>概率校准监控（在线 Brier / ECE · 冠军-挑战者）</h3>
@@ -1078,7 +1090,7 @@
             <div class="card-sub" id="calMonitorNotes" style="line-height:1.7"></div>
           </div>
 
-          <div class="card ap-subcard" style="margin-bottom:12px">
+          <div class="card ap-subcard" style="margin-bottom:12px" data-ap-tab="holdings">
             <div class="card-head" style="margin-bottom:8px">
               <div><h3>自动买卖完整成交明细</h3><span class="card-sub" id="apTradesCountLabel">0 笔已平仓交易</span></div>
             </div>
@@ -1096,7 +1108,7 @@
             </div>
           </div>
 
-          <div class="card ap-subcard" style="margin-bottom:12px">
+          <div class="card ap-subcard" style="margin-bottom:12px" data-ap-tab="audit">
             <div class="card-head" style="margin-bottom:8px">
               <div>
                 <h3>AI 真实交易训练数据档案（永久留存 · 可导出训练）</h3>
@@ -1141,7 +1153,7 @@
             </div>
           </div>
 
-          <div class="card ap-subcard">
+          <div class="card ap-subcard" data-ap-tab="holdings">
             <div class="card-head" style="margin-bottom:8px">
               <div><h3>模型最新观察池（Top 10 信号）</h3><span class="card-sub">最近一次决策日各饰品综合评分与主驱动</span></div>
             </div>
@@ -1767,6 +1779,6 @@
       </div>
     </div>
 
-    <script src="/assets/app.js?v=1.33.0"></script>
+    <script src="/assets/app.js?v=1.34.0"></script>
   </body>
 </html>

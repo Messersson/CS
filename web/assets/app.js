@@ -1359,6 +1359,32 @@ async function runDirectionRadar() {
   }
 }
 
+function switchOverviewSubtab(tab) {
+  const sec = document.querySelector('[data-view="overview"]');
+  if (!sec) return;
+  const next = ["market", "item", "compare"].includes(tab) ? tab : "market";
+  sec.dataset.subtab = next;
+  sec.querySelectorAll("[data-ov-switch]").forEach((b) => {
+    b.classList.toggle("is-active", b.dataset.ovSwitch === next);
+  });
+  if (next === "item" && state.data) {
+    requestAnimationFrame(() => scheduleRedrawAll());
+  }
+}
+
+function switchAutopilotSubtab(tab) {
+  const root = byId("autopilotRootCard");
+  if (!root) return;
+  const next = ["summary", "holdings", "settings", "audit"].includes(tab) ? tab : "summary";
+  root.dataset.subtab = next;
+  root.querySelectorAll("[data-ap-switch]").forEach((b) => {
+    b.classList.toggle("is-active", b.dataset.apSwitch === next);
+  });
+  if (next === "summary" && state.autopilotData) {
+    requestAnimationFrame(() => scheduleRedrawAll());
+  }
+}
+
 function jumpToItem(itemId) {
   if (!itemId) return;
   state.itemFilter = "";
@@ -1381,13 +1407,9 @@ function jumpToItem(itemId) {
   const titleEl = byId("chartTitle");
   if (titleEl) titleEl.textContent = `${itemName(itemId)} · 正在加载分析...`;
   activateView("overview");
+  switchOverviewSubtab("item");
   requestAnimationFrame(() => {
-    const hero = byId("priceChart")?.closest(".card") || byId("chartTitle");
-    if (hero && hero.scrollIntoView) {
-      hero.scrollIntoView({ behavior: "smooth", block: "start" });
-    } else {
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
   });
   runForecast();
   loadPlatformCompare(itemId, 0, false);
@@ -5196,6 +5218,19 @@ async function init() {
       document.querySelectorAll("[data-board-mode]").forEach((b) => b.classList.toggle("is-active", b === btn));
       renderMarketOverview();
     });
+  });
+  document.querySelectorAll("[data-ov-switch]").forEach((btn) => {
+    btn.addEventListener("click", () => switchOverviewSubtab(btn.dataset.ovSwitch));
+  });
+  document.querySelectorAll("[data-ap-switch]").forEach((btn) => {
+    btn.addEventListener("click", () => switchAutopilotSubtab(btn.dataset.apSwitch));
+  });
+  byId("runForecastBtn")?.addEventListener("click", () => {
+    activateView("overview");
+    switchOverviewSubtab("item");
+  });
+  byId("apJumpWalletBtn")?.addEventListener("click", () => {
+    switchAutopilotSubtab("settings");
   });
   initPriceChartInteractions();
   activateView(location.hash.replace(/^#/, "") || "overview", { syncHash: false });
