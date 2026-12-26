@@ -408,6 +408,30 @@ body {
   line-height: 1.35;
 }
 
+/* 单品分析专属内联工具条（不再全局占位） */
+.item-analysis-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.item-analysis-bar .instrument-select {
+  flex: 1 1 260px;
+  min-width: 220px;
+  max-width: 420px;
+}
+
+.sys-popover-header {
+  top: 40px;
+  width: 288px;
+}
+
 .cmd-actions {
   display: flex;
   align-items: center;
@@ -1802,7 +1826,21 @@ tbody tr:hover td {
    Responsive Breakpoints
    =========================================================================== */
 
-@media (max-width: 1360px) {
+@media (max-width: 1320px) {
+  .terminal-header {
+    gap: 10px;
+    padding: 0 12px;
+  }
+  .nav-tab {
+    padding: 0 9px;
+    font-size: 12.5px;
+  }
+  .instrument-search {
+    width: 165px;
+  }
+}
+
+@media (max-width: 1080px) {
   .terminal-header {
     height: auto;
     flex-wrap: wrap;
@@ -1813,8 +1851,12 @@ tbody tr:hover td {
     order: 3;
     flex: 1 0 100%;
     width: 100%;
+    height: auto;
     flex-wrap: wrap;
     overflow-x: visible;
+  }
+  .nav-tab {
+    height: 40px;
   }
   .cmd-actions {
     margin-left: auto;

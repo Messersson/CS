@@ -16,9 +16,107 @@ VNPY_SOURCE_DIR = ROOT_DIR / "external_projects" / "vnpy"
 if VNPY_SOURCE_DIR.exists() and str(VNPY_SOURCE_DIR) not in sys.path:
     sys.path.insert(0, str(VNPY_SOURCE_DIR))
 
-from vnpy.event import Event, EventEngine  # type: ignore  # noqa: E402
-from vnpy.trader.constant import Exchange, Interval, Product  # type: ignore  # noqa: E402
-from vnpy.trader.object import BarData, ContractData, TickData  # type: ignore  # noqa: E402
+try:
+    from vnpy.event import Event, EventEngine  # type: ignore  # noqa: E402
+    from vnpy.trader.constant import Exchange, Interval, Product  # type: ignore  # noqa: E402
+    from vnpy.trader.object import BarData, ContractData, TickData  # type: ignore  # noqa: E402
+except ImportError:
+    from enum import Enum
+
+    class Exchange(Enum):
+        LOCAL = "LOCAL"
+
+    class Interval(Enum):
+        DAILY = "d"
+
+    class Product(Enum):
+        SPOT = "SPOT"
+
+    class Event:
+        def __init__(self, type: str, data: Any = None) -> None:
+            self.type = type
+            self.data = data
+
+    class EventEngine:
+        def __init__(self, interval: int = 60) -> None:
+            self.interval = interval
+            self._handlers: dict[str, list[Any]] = {}
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+        def register(self, event_type: str, handler: Any) -> None:
+            self._handlers.setdefault(event_type, []).append(handler)
+
+        def put(self, event: Event) -> None:
+            for handler in self._handlers.get(event.type, ()):
+                handler(event)
+
+    @dataclass
+    class ContractData:
+        gateway_name: str
+        symbol: str
+        exchange: Exchange
+        name: str
+        product: Product
+        size: int = 1
+        pricetick: float = 0.01
+        min_volume: int = 1
+        history_data: bool = True
+        extra: dict[str, Any] | None = None
+
+        @property
+        def vt_symbol(self) -> str:
+            return f"{self.symbol}.{self.exchange.value}"
+
+    @dataclass
+    class BarData:
+        gateway_name: str
+        symbol: str
+        exchange: Exchange
+        datetime: datetime
+        interval: Interval
+        volume: float = 0.0
+        turnover: float = 0.0
+        open_interest: float = 0.0
+        open_price: float = 0.0
+        high_price: float = 0.0
+        low_price: float = 0.0
+        close_price: float = 0.0
+        extra: dict[str, Any] | None = None
+
+        @property
+        def vt_symbol(self) -> str:
+            return f"{self.symbol}.{self.exchange.value}"
+
+    @dataclass
+    class TickData:
+        gateway_name: str
+        symbol: str
+        exchange: Exchange
+        datetime: datetime
+        name: str = ""
+        volume: float = 0.0
+        turnover: float = 0.0
+        open_interest: float = 0.0
+        last_price: float = 0.0
+        last_volume: float = 0.0
+        open_price: float = 0.0
+        high_price: float = 0.0
+        low_price: float = 0.0
+        pre_close: float = 0.0
+        bid_price_1: float = 0.0
+        ask_price_1: float = 0.0
+        bid_volume_1: int = 0
+        ask_volume_1: int = 0
+        extra: dict[str, Any] | None = None
+
+        @property
+        def vt_symbol(self) -> str:
+            return f"{self.symbol}.{self.exchange.value}"
 
 
 EVENT_SKIN_CONTRACT = "eSkinContract"

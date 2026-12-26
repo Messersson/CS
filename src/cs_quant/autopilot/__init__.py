@@ -1,0 +1,71 @@
+"""AI 托管模块化包（从 ai_autopilot.py 单体解耦）。"""
+
+from .accounting import (
+    _attach_fee_and_cashout,
+    _bar_snapshot,
+    _compute_attribution,
+    _compute_metrics,
+    _enrich_open_lots,
+    _execute_sell_lot,
+    _make_buy_journal_entry,
+    _make_sell_journal_entry,
+)
+from .config import (
+    AutopilotConfig,
+    DEFAULT_WITHDRAW_RATES,
+    PLATFORM_DISPLAY_NAMES,
+    PLATFORM_NOTES,
+    PRICE_TIER_LABELS,
+    PRICE_TIER_ORDER,
+    _price_tier_bucket,
+    _resolve_cost_models,
+    _stress_cost_model,
+    item_category,
+    item_matches_focus,
+)
+from .planning import (
+    _cash_out_value,
+    _compute_platform_comparison,
+    _exec_bar_price,
+    _held_category_values,
+    _now_iso,
+    _parse_date,
+    _plan_diversified_buys,
+)
+from .scoring import (
+    _fit_engines_as_of,
+    _prepare_panel_data,
+    _score_universe,
+)
+
+__all__ = [
+    "AutopilotConfig",
+    "DEFAULT_WITHDRAW_RATES",
+    "PLATFORM_DISPLAY_NAMES",
+    "PLATFORM_NOTES",
+    "PRICE_TIER_LABELS",
+    "PRICE_TIER_ORDER",
+    "_attach_fee_and_cashout",
+    "_bar_snapshot",
+    "_cash_out_value",
+    "_compute_attribution",
+    "_compute_metrics",
+    "_compute_platform_comparison",
+    "_enrich_open_lots",
+    "_exec_bar_price",
+    "_execute_sell_lot",
+    "_fit_engines_as_of",
+    "_held_category_values",
+    "_make_buy_journal_entry",
+    "_make_sell_journal_entry",
+    "_now_iso",
+    "_parse_date",
+    "_plan_diversified_buys",
+    "_prepare_panel_data",
+    "_price_tier_bucket",
+    "_resolve_cost_models",
+    "_score_universe",
+    "_stress_cost_model",
+    "item_category",
+    "item_matches_focus",
+]

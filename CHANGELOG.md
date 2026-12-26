@@ -9,6 +9,34 @@
 
 ---
 
+## [1.36.0] - 2026-12-26
+
+### 结构性瘦身与模块化重构（清理冗余体积约 682 MB，零功能回退）
+- **清理无用体积与一次性脚本**：
+  - 删除未使用的 `external_projects/vnpy/`（释放 **`681.64 MB`** / 313 个文件）及临时 `data/sim_*.csv`、`data/steamdt_base_probe.json`；
+  - 将 12 个一次性研究脚本归档至 `scripts/research/`，保持 `scripts/` 根目录清爽。
+- **纯 Python `vnpy_bridge` 轻量兼容层与接口去重**：
+  - `src/cs_quant/vnpy_bridge.py`：在未安装 `vnpy` 外部包时提供零依赖轻量数据结构兼容，启动与测试不再依赖 682MB 第三方源码；
+  - `src/cs_quant/api_server.py`：`/api/items/names` 复用 `_load_grouped_data_cached`，`/api/market/horizon-comparison`（及启动预热）优先使用真实行情 `steamdt_real_prices.csv`。
+- **前后端核心大文件模块化拆分（100% 兼容原有符号与事件）**：
+  - `src/cs_quant/ai_autopilot.py`（`4,089` → **`2,266` 行**）：拆出 `src/cs_quant/autopilot/{config,planning,scoring,accounting}.py`；
+  - `web/assets/app.js`（`5,268` → **`2,528` 行**）：拆出 `web/assets/js/{charts,forecast,autopilot,realdesk}.js`，按依赖顺序加载并统一 `?v=1.36.0` 版本号。
+- **桌面端单行 `56px` 顶栏与归因表宽屏修复**：
+  - 修复 `@media` 断点（`1360px → 1080px`）并刷新静态缓存版本号，确保 `1280×800` 下顶栏严格保持单行 **`56px`**；
+  - `AI 托管 → 持仓与日志` 中的「单饰品盈亏归因排行」调整为全宽卡片，消除窄列横向滚动条；
+  - 修复 `更多 ▾` 下拉菜单二次点击收起/误跳回总览，以及 `AI 托管` 子页签高亮联动（`switchAutopilotSubtab`）。
+
+---
+
+## [1.35.0] - 2026-12-26
+
+### 界面精简（彻底移除全局第二行工具条，全站单栏顶部导航）
+- **移除全局 `.ticker-strip` 第二栏**：释放全站 `+50~80px` 垂直首屏视野，达到 SkinPan 极简单行顶栏体验。
+- **单品分析控件归位**：`饰品下拉` / `周期` / `平台` / `模型(6)` / `实时` / `分析` 移入 `行情 → 单品分析` 子页签内专属工具条，不再出现在市场大盘、买入榜、AI 托管等无关页面。
+- **系统状态与 API 密钥统一收进顶栏右上 `系统 ▾`**：`真实标的池`、`分析状态`、`API 密钥`、`数据来源`、`费率规则`、`模型校准`、`当前版本`、`检查更新`、`立即更新`、`GitHub` 全部整合到一处。
+
+---
+
 ## [1.34.0] - 2026-12-26
 
 ### 界面整理（告别长页面垂直堆叠，按子页签清晰分层）

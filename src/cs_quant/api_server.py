@@ -73,7 +73,7 @@ from .training_manifest import build_training_data_inventory
 
 _NAMES_CACHE: tuple[float, dict[str, str]] | None = None
 _ITEMS_CACHE: dict[tuple[bool, int], tuple[float, list[dict[str, object]]]] = {}
-_NAMES_CACHE_TTL = 30.0
+_NAMES_CACHE_TTL = 120.0
 _DIR_SCAN_CACHE: dict[tuple[int, float, str, int, str], tuple[float, dict[str, object]]] = {}
 _DIR_SCAN_CACHE_TTL = 120.0
 _STATIC_CACHE: dict[str, tuple[int, int, bytes, bytes, str]] = {}
@@ -113,9 +113,10 @@ from .paper_trading import (
     place_paper_order,
     reset_account,
 )
-from .pipeline import available_items, forecast_item, model_catalog
+from .pipeline import _load_grouped_data_cached, available_items, forecast_item, model_catalog
 from .portfolio import portfolio_forecast, suggest_weights, suggest_weights_from_records
 from .real_data import (
+    REAL_CSV_FILE,
     get_chinese_name_map,
     load_real_kline_dataset,
     pull_real_item,
@@ -1012,7 +1013,7 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             if _NAMES_CACHE is not None and (now - _NAMES_CACHE[0]) < _NAMES_CACHE_TTL:
                 names = _NAMES_CACHE[1]
             else:
-                grouped_default = group_by_item(load_market_data(DEFAULT_DATA_FILE))
+                grouped_default = _load_grouped_data_cached(DEFAULT_DATA_FILE)
                 grouped_real, _ = load_real_kline_dataset()
                 active_ids = sorted(set(grouped_default.keys()) | set(grouped_real.keys()))
                 names = get_chinese_name_map(active_ids)
@@ -1219,10 +1220,11 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
     def _handle_horizon_comparison(self, query: str) -> None:
         params = parse_qs(query)
         limit = int(params.get("limit", [10])[0])
+        source_file = REAL_CSV_FILE if REAL_CSV_FILE.exists() else DEFAULT_DATA_FILE
         self._send_json(
             {
                 "comparison": build_horizon_comparison(
-                    DEFAULT_DATA_FILE, limit=limit, cost_model=_cost_model_from(params)
+                    source_file, limit=limit, cost_model=_cost_model_from(params)
                 )
             }
         )
@@ -1350,7 +1352,8 @@ def main() -> None:
                     predict_direction_signal(sample_recs, horizon=14)
                     predict_direction_signal(sample_recs, horizon=7)
                 # 预热买入排行与周期对比缓存，确保切到「买入排行」即秒开（<50ms）
-                build_horizon_comparison(DEFAULT_DATA_FILE, limit=10, cost_model=sell_fee_only_model("buff"))
+                hor_src = REAL_CSV_FILE if REAL_CSV_FILE.exists() else DEFAULT_DATA_FILE
+                build_horizon_comparison(hor_src, limit=10, cost_model=sell_fee_only_model("buff"))
                 build_real_buy_ranking(horizon=14, cost_model=sell_fee_only_model("buff"), focus="all", limit=800, include_withdraw=True)
                 build_real_buy_ranking(horizon=7, cost_model=sell_fee_only_model("buff"), focus="all", limit=800, include_withdraw=True)
         except Exception:

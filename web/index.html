@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.34.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.36.0" />
   </head>
   <body>
     <!-- SkinPan 风格简洁顶部导航栏（56px） -->
@@ -53,48 +53,17 @@
           <span class="util-sep"></span>
           <button id="themeToggleBtn" class="util-btn util-icon" type="button" title="切换浅色/深色主题">☀</button>
         </div>
-      </div>
-    </header>
-
-    <!-- 精简分析工具条（低干扰 · 低级状态收入「系统 ▾」） -->
-    <div class="ticker-strip">
-      <div class="instrument-picker">
-        <select id="itemSelect" class="ctrl-select instrument-select" aria-label="当前饰品"></select>
-        <select id="horizonSelect" class="ctrl-select" title="预测周期">
-          <option value="3">3 天</option>
-          <option value="7">7 天</option>
-          <option value="14" selected>14 天</option>
-          <option value="30">30 天</option>
-          <option value="60">60 天</option>
-        </select>
-        <select id="platformSelect" class="ctrl-select" title="交易平台费率口径">
-          <option value="buff">BUFF (2.5%)</option>
-          <option value="buff_withdraw">BUFF+提现</option>
-          <option value="youpin">悠悠 (2.0%)</option>
-          <option value="csfloat">CSFloat</option>
-          <option value="c5">C5GAME</option>
-          <option value="steam">Steam (~15%)</option>
-          <option value="otc_low">自有 (1.0%)</option>
-        </select>
-        <button id="openModelsBtn" class="btn btn-ghost" type="button">模型 (<span id="selectedModelCount">6</span>)</button>
-        <button id="runForecastBtn" class="btn btn-primary" type="button">分析</button>
-        <label class="live-check" title="使用 SteamDT 实时行情">
-          <input id="liveToggle" type="checkbox" checked />
-          <span>实时</span>
-        </label>
-      </div>
-      <div class="ticker-meta">
-        <span class="pill pill-brand" id="itemPoolPill">真实池 -- 品</span>
-        <span class="status-dot" id="statusText">初始化</span>
-        <button type="button" class="btn btn-ghost btn-sm" id="steamdtKeyOpenBtn" title="加密配置 SteamDT OpenAPI 密钥（保存后不可还原查看）">API 密钥</button>
         <div class="sys-menu-wrap" id="sysMenuWrap">
-          <button type="button" class="btn btn-ghost btn-sm" id="sysMenuBtn" aria-expanded="false">系统 ▾</button>
-          <div class="sys-popover" id="sysPopover" hidden>
+          <button type="button" class="btn btn-ghost btn-sm" id="sysMenuBtn" aria-expanded="false" title="系统状态、API 密钥与版本更新">系统 ▾</button>
+          <div class="sys-popover sys-popover-header" id="sysPopover" hidden>
+            <div class="sys-pop-row"><span>真实标的池</span><span class="pill pill-brand" id="itemPoolPill">真实池 -- 品</span></div>
+            <div class="sys-pop-row"><span>分析状态</span><span class="status-dot" id="statusText">初始化</span></div>
             <div class="sys-pop-row"><span>数据来源</span><span class="pill" id="dataSourcePill">加载中</span></div>
             <div class="sys-pop-row"><span>费率规则</span><span class="pill" id="costPill">买0%/卖-- · T+7</span></div>
             <div class="sys-pop-row"><span>模型校准</span><span class="pill pill-brand" id="optVersionPill">闭环校准 v--</span></div>
             <div class="sys-pop-row"><span>当前版本</span><span class="ver-pill" id="sysVersionPill">v--</span></div>
             <div class="sys-pop-actions">
+              <button type="button" class="ver-pill steamdt-key-pill" id="steamdtKeyOpenBtn" title="加密配置 SteamDT OpenAPI 密钥（保存后不可还原查看）">API 密钥</button>
               <button type="button" class="ver-pill ver-pill-check" id="sysCheckUpdateBtn">检查更新</button>
               <button type="button" class="ver-pill ver-pill-update" id="sysApplyUpdateBtn" disabled>立即更新</button>
               <a class="ver-pill ver-pill-repo" id="sysRepoLink" href="https://github.com/Messersson/CS" target="_blank" rel="noopener">GitHub</a>
@@ -102,7 +71,7 @@
           </div>
         </div>
       </div>
-    </div>
+    </header>
     <div id="sysUpdateNotice" class="sys-update-notice" hidden></div>
 
     <main class="shell-main">
@@ -112,6 +81,32 @@
           <button type="button" class="subtab-btn is-active" data-ov-switch="market">市场大盘</button>
           <button type="button" class="subtab-btn" data-ov-switch="item">单品分析</button>
           <button type="button" class="subtab-btn" data-ov-switch="compare">比价套利</button>
+        </div>
+        <!-- 单品分析专属控制条（仅在「单品分析」子页签内显示，不再全局占空间） -->
+        <div class="item-analysis-bar" data-ov-tab="item">
+          <select id="itemSelect" class="ctrl-select instrument-select" aria-label="当前饰品"></select>
+          <select id="horizonSelect" class="ctrl-select" title="预测周期">
+            <option value="3">3 天</option>
+            <option value="7">7 天</option>
+            <option value="14" selected>14 天</option>
+            <option value="30">30 天</option>
+            <option value="60">60 天</option>
+          </select>
+          <select id="platformSelect" class="ctrl-select" title="交易平台费率口径">
+            <option value="buff">BUFF (2.5%)</option>
+            <option value="buff_withdraw">BUFF+提现</option>
+            <option value="youpin">悠悠 (2.0%)</option>
+            <option value="csfloat">CSFloat</option>
+            <option value="c5">C5GAME</option>
+            <option value="steam">Steam (~15%)</option>
+            <option value="otc_low">自有 (1.0%)</option>
+          </select>
+          <button id="openModelsBtn" class="btn btn-ghost" type="button">模型 (<span id="selectedModelCount">6</span>)</button>
+          <label class="live-check" title="使用 SteamDT 实时行情">
+            <input id="liveToggle" type="checkbox" checked />
+            <span>实时</span>
+          </label>
+          <button id="runForecastBtn" class="btn btn-primary" type="button">分析</button>
         </div>
         <div class="mkt-overview-strip" id="mktOverviewStrip" data-ov-tab="market">
           <div class="mkt-idx-card">
@@ -993,8 +988,7 @@
             </div>
           </div>
 
-          <div class="grid-2" style="margin-bottom:12px" data-ap-tab="holdings">
-            <article class="card ap-subcard">
+          <article class="card ap-subcard" style="margin-bottom:12px" data-ap-tab="holdings">
               <div class="card-head" style="margin-bottom:8px">
                 <div><h3>单饰品盈亏归因排行</h3><span class="card-sub">点击饰品名称跳转总览查看详情</span></div>
               </div>
@@ -1011,7 +1005,7 @@
               </div>
             </article>
 
-            <article class="card ap-subcard">
+            <article class="card ap-subcard" style="margin-bottom:12px" data-ap-tab="holdings">
               <div class="card-head" style="margin-bottom:8px">
                 <div><h3>AI 每小时自动决策日志</h3><span class="card-sub">每 1 小时自动重评并留档 · 展示选品依据、买卖执行、T+7 锁定与观望理由</span></div>
               </div>
@@ -1019,7 +1013,6 @@
                 <div class="empty-box">暂无调仓日志</div>
               </div>
             </article>
-          </div>
 
           <div class="card ap-subcard" style="margin-bottom:12px" data-ap-tab="holdings">
             <div class="card-head" style="margin-bottom:8px">
@@ -1779,6 +1772,10 @@
       </div>
     </div>
 
-    <script src="/assets/app.js?v=1.34.0"></script>
+    <script src="/assets/js/charts.js?v=1.36.0"></script>
+    <script src="/assets/js/forecast.js?v=1.36.0"></script>
+    <script src="/assets/js/autopilot.js?v=1.36.0"></script>
+    <script src="/assets/js/realdesk.js?v=1.36.0"></script>
+    <script src="/assets/app.js?v=1.36.0-r2"></script>
   </body>
 </html>
