@@ -9,10 +9,13 @@ cd "$APP_DIR"
 echo "==> [1/4] 备份核心状态文件到 ./backups/"
 mkdir -p backups data logs
 BACKUP_FILE="backups/data-$(date +%Y%m%d-%H%M%S).tar.gz"
-tar -czf "$BACKUP_FILE" -C data \
-  $(ls data 2>/dev/null | grep -E '^(model_state\.json|optimizer_history\.jsonl|forecast_ledger\.jsonl|real_market_14d\.jsonl|ai_autopilot_account\.json|paper_account\.json|ai_trade_journal\.jsonl)$' || true) \
-  2>/dev/null || true
-echo "    备份完成: $BACKUP_FILE"
+BACKUP_LIST=$(ls data 2>/dev/null | grep -E '^(model_state\.json|calibration_state\.json|optimizer_history\.jsonl|forecast_ledger\.jsonl|forecast_30m_history\.jsonl|market_boards_history\.jsonl|platform_quotes_history\.jsonl|real_market_14d\.jsonl|ai_autopilot_account\.json|paper_account\.json|real_accounts\.json|ai_trade_journal\.jsonl|direction_predictions\.jsonl|model_experiments\.jsonl)$' || true)
+if [ -n "$BACKUP_LIST" ]; then
+  tar -czf "$BACKUP_FILE" -C data $BACKUP_LIST 2>/dev/null || true
+  echo "    备份完成: $BACKUP_FILE"
+else
+  echo "    暂无核心状态文件需备份，跳过"
+fi
 
 echo "==> [2/4] 拉取 GitHub main 分支最新代码"
 git fetch origin main
