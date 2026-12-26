@@ -681,6 +681,19 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 )
                 prices, _quote_date = _latest_real_quotes()
                 self._send_json({"ok": True, "account": account_snapshot(account, prices)})
+            elif parsed.path == "/api/paper/auto/config":
+                from .paper_strategy import set_paper_auto
+
+                enabled = bool(body.get("enabled", True))
+                cfg_ov = body.get("config") if isinstance(body.get("config"), dict) else None
+                account = set_paper_auto(enabled=enabled, config=cfg_ov)
+                prices, _quote_date = _latest_real_quotes()
+                self._send_json({"ok": True, "account": account_snapshot(account, prices)})
+            elif parsed.path == "/api/paper/auto/step":
+                from .paper_strategy import step_paper_strategy
+
+                res = step_paper_strategy(force=True)
+                self._send_json({"ok": True, "step": res, "account": res.get("account")})
             elif parsed.path == "/api/autopilot/simulate":
                 cfg_dict = _autopilot_cfg_from_body(body)
                 self._send_json({"ok": True, "autopilot": run_autopilot_simulation(cfg_dict)})

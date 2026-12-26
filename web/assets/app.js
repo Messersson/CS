@@ -1671,11 +1671,50 @@ function renderPaper(acc, quotes, quoteDate) {
   byId("paperEquity").textContent = money(acc.total_equity);
   byId("paperCash").textContent = money(acc.cash);
   byId("paperLocked").textContent = money(acc.locked_value);
-  byId("paperTotalReturn").textContent = signedPercent(acc.total_return);
+  byId("paperTotalReturn").textContent = acc.excess_return != null
+    ? `${signedPercent(acc.total_return)} (${signedPercent(acc.excess_return)})`
+    : signedPercent(acc.total_return);
   byId("paperRealized").textContent = money(acc.realized_pnl);
   byId("paperUnrealized").textContent = money(acc.unrealized_pnl);
   byId("paperDrawdown").textContent = percent(acc.drawdown);
   byId("paperFees").textContent = money(acc.total_fees_paid);
+  if (byId("paperSharpe")) {
+    byId("paperSharpe").textContent = `${fixed(acc.sharpe ?? 0, 2)} / ${acc.sharpe_psr != null ? percent(acc.sharpe_psr, 0) : "--"}`;
+  }
+  if (byId("paperWinRate")) {
+    byId("paperWinRate").textContent = `${acc.win_rate != null ? percent(acc.win_rate, 1) : "--"} (${acc.closed_trades ?? 0} 笔)`;
+  }
+  if (byId("paperBenchReturn")) {
+    byId("paperBenchReturn").textContent = acc.benchmark_return != null ? signedPercent(acc.benchmark_return) : "--";
+  }
+  if (byId("paperT7Blocks")) {
+    byId("paperT7Blocks").textContent = `${acc.t7_lock_blocks ?? 0} 次`;
+  }
+  const auto = acc.auto || {};
+  if (byId("paperAutoToggle")) byId("paperAutoToggle").checked = Boolean(auto.enabled);
+  if (byId("paperAutoMeta")) {
+    const lastLog = (auto.log || [])[0];
+    byId("paperAutoMeta").textContent = `${auto.enabled ? "已开启" : "已暂停"} · 待成交 ${auto.pending_count ?? 0} 笔 · 已导入 ${auto.imported_count ?? 0} 笔${auto.last_bar ? ` · 最近行情 ${auto.last_bar}` : ""}${lastLog?.note ? ` · ${lastLog.note}` : ""}`;
+  }
+  if (byId("paperAutoPending")) {
+    const apRows = auto.pending || [];
+    byId("paperAutoPending").innerHTML = apRows.length
+      ? apRows.map((o) => {
+          const isBuy = String(o.action || "").toUpperCase() === "BUY";
+          const detail = isBuy
+            ? `预算 ${money(o.budget)}${o.max_qty != null ? ` · 上限 ${o.max_qty} 件` : ""}`
+            : "全部已解锁持仓";
+          return `<tr>
+            <td><span class="pill ${isBuy ? "pill-live" : "pill-warn"}">${isBuy ? "待买" : "待卖"}</span></td>
+            <td>${escapeHtml(itemName(o.item_id || ""))}</td>
+            <td class="mono">${escapeHtml(o.signal_date || "--")}</td>
+            <td class="is-num">${o.ref_price != null ? money(o.ref_price) : "--"}</td>
+            <td>${escapeHtml(detail)}</td>
+            <td>${escapeHtml(o.reason || "--")}</td>
+          </tr>`;
+        }).join("")
+      : `<tr><td colspan="6" class="table-empty">暂无自动跟随待成交挂单</td></tr>`;
+  }
   byId("paperKillStatus").textContent = acc.kill_switch_triggered
     ? `已熔断：${acc.kill_switch_reason || "触及回撤阈值"}`
     : `正常运行 · ${String(acc.platform || "buff").toUpperCase()} · T+${acc.trade_lock_days ?? 7}`;
@@ -3261,6 +3300,24 @@ function wireEvents() {
     if (data.account) renderPaper(data.account);
     renderBanner("paperMessage", "账户重置", `模拟账户已按你的输入重置为 ${money(capital)}，全部空仓并以今日起算。`);
   });
+  byId("paperAutoToggle")?.addEventListener("change", async (e) => {
+    const enabled = Boolean(e.target?.checked);
+    const { ok, data } = await postJson("/api/paper/auto/config", { enabled });
+    if (data?.account) renderPaper(data.account);
+    renderBanner("paperMessage", enabled ? "已开启自动跟随" : "已暂停自动跟随", ok ? `模拟实盘将在每轮新行情到达后${enabled ? "自动跟随 AI 信号（T+1 收盘成交）" : "暂停导入新 AI 信号"}。` : (data?.error || "设置失败"));
+  });
+  byId("paperAutoStepBtn")?.addEventListener("click", async () => {
+    const btn = byId("paperAutoStepBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const { ok, data } = await postJson("/api/paper/auto/step", {});
+      if (data?.account) renderPaper(data.account);
+      const st = data?.step || {};
+      renderBanner("paperMessage", ok ? "自动策略已执行一轮" : "执行失败", st.note || st.reason || data?.error || "无待成交或新信号");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
 
   // User capital sync & quick-fill chips
   const savedCapInit = getSavedUserCapital();
@@ -4609,6 +4666,76 @@ function initRealDeskEvents() {
       renderBanner("rdMessage", "录入持仓失败", data?.error || "请检查输入");
     }
   });
+
+  // Broker CSV read-only reconcile & idempotent import
+  byId("rdBrokerTplBtn")?.addEventListener("click", async () => {
+    try {
+      const d = await fetchJson("/api/real-desk/reconcile/template");
+      if (byId("rdBrokerCsv") && d?.template) {
+        byId("rdBrokerCsv").value = d.template;
+        setStatus("已填入平台成交 CSV 标准表头模板");
+      }
+    } catch (err) {
+      renderBanner("rdBrokerResult", "获取模板失败", err.message || String(err));
+    }
+  });
+  byId("rdReconcileBtn")?.addEventListener("click", async () => {
+    const csv = byId("rdBrokerCsv")?.value || "";
+    if (!csv.trim()) return renderBanner("rdBrokerResult", "请先粘贴平台成交 CSV", "可点击「填入表头模板」查看列名格式。");
+    const { ok, data } = await postJson("/api/real-desk/reconcile", { csv });
+    if (!ok || !data?.reconcile) {
+      renderBanner("rdBrokerResult", "对账失败", data?.error || "请检查 CSV 格式");
+      return;
+    }
+    const r = data.reconcile;
+    const s = r.summary || {};
+    const banner = byId("rdBrokerResult");
+    if (banner) {
+      banner.style.display = "block";
+      banner.classList.remove("is-profit", "is-good");
+      if (r.ok) banner.classList.add("is-good");
+      const lines = [
+        `匹配 ${s.matched ?? 0} 笔 · 差异 ${s.mismatches ?? 0} 笔 · CSV 重复 ${s.duplicates ?? 0} 行 · 仅平台有 ${s.unmatched_broker ?? 0} 笔 · 仅账户有 ${s.missing_in_broker ?? 0} 笔 · 持仓溯源异常 ${s.holding_issues ?? 0} 笔`,
+      ];
+      if (r.mismatches?.length) lines.push(`超差明细：${r.mismatches.slice(0, 3).map((m) => `第${m.row}行 价差¥${m.price_diff ?? 0}/费差¥${m.fee_diff ?? 0}`).join("；")}`);
+      if (r.parse_errors?.length) lines.push(`解析错误：${r.parse_errors.length} 行`);
+      banner.innerHTML = `<strong>${r.ok ? "对账通过（只读，未修改账户）" : "发现对账差异（只读，未修改账户）"}</strong><ul>${lines.map((n) => `<li>${escapeHtml(n)}</li>`).join("")}</ul>`;
+    }
+  });
+  const runBrokerImport = async (applyFlag) => {
+    const csv = byId("rdBrokerCsv")?.value || "";
+    if (!csv.trim()) return renderBanner("rdBrokerResult", "请先粘贴平台成交 CSV", "可点击「填入表头模板」查看列名格式。");
+    const update_balances = Boolean(byId("rdBrokerUpdateBal")?.checked);
+    if (applyFlag && !confirm("确认把校验通过的新成交幂等回写真实账户账本？")) return;
+    const { ok, data } = await postJson("/api/real-desk/broker-import", { csv, apply: applyFlag, update_balances });
+    const bi = data?.broker_import;
+    if (data?.desk) renderRealDesk(data.desk);
+    const banner = byId("rdBrokerResult");
+    if (!banner) return;
+    if (!bi) {
+      renderBanner("rdBrokerResult", applyFlag ? "回写失败" : "预览失败", data?.error || "请检查 CSV 格式");
+      return;
+    }
+    const s = bi.summary || {};
+    banner.style.display = "block";
+    banner.classList.remove("is-profit", "is-good");
+    if (bi.ok && bi.applied) banner.classList.add("is-profit");
+    else if (bi.ok) banner.classList.add("is-good");
+    const notes = [
+      `新增 ${s.new_fills ?? 0} 笔（买 ${s.new_buys ?? 0} / 卖 ${s.new_sells ?? 0}）· 关联已有手工记录 ${s.matched_existing ?? 0} 笔 · 跳过已导入 ${s.already_imported ?? 0} 笔 · CSV 重复 ${bi.duplicates?.length ?? 0} 行 · 解析错误 ${bi.parse_errors?.length ?? 0} 行`,
+      `预计影响：现金 ${money(s.cash_delta ?? 0)} · 已实现盈亏 ${money(s.realized_pnl_delta ?? 0)} · 手续费 ${money(s.fees_delta ?? 0)} · 持仓批次 ${s.holdings_before ?? 0} → ${s.holdings_after ?? 0}`,
+    ];
+    if (bi.issues?.length) notes.push(`阻断问题：${bi.issues.slice(0, 3).map((x) => `第${x.row}行 ${x.detail}`).join("；")}`);
+    if (bi.warnings?.length) notes.push(`提示告警：${bi.warnings.slice(0, 3).map((x) => `第${x.row}行 ${x.detail}`).join("；")}`);
+    const title = bi.applied
+      ? "已完成幂等回写并同步训练日志"
+      : bi.ok
+        ? "导入预览通过（未修改账户，可点击「确认幂等回写」）"
+        : "存在阻断问题，账户未做任何修改";
+    banner.innerHTML = `<strong>${escapeHtml(title)}</strong><ul>${notes.map((n) => `<li>${escapeHtml(n)}</li>`).join("")}</ul>`;
+  };
+  byId("rdBrokerPreviewBtn")?.addEventListener("click", () => runBrokerImport(false));
+  byId("rdBrokerApplyBtn")?.addEventListener("click", () => runBrokerImport(true));
 
   // C5 Official OpenAPI save / test / sync / clear
   byId("rdC5SaveBtn")?.addEventListener("click", async () => {

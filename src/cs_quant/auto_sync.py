@@ -919,12 +919,18 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
                 # 自动盯市更新 AI 托管账户净值与止盈止损
                 mark_autopilot_live(execute_exits=True)
 
-                # 自动盯市更新模拟实盘账户净值
+                # 自动盯市更新模拟实盘账户净值，并按启用状态跟随 AI 信号（T+1 成交）
                 g_mtm, _ = load_real_kline_dataset()
                 if g_mtm:
                     quotes_mtm = {iid: float(recs[-1].price) for iid, recs in g_mtm.items() if recs and recs[-1].price > 0}
                     if quotes_mtm:
                         mark_paper_mtm(quotes_mtm)
+                    try:
+                        from .paper_strategy import step_paper_strategy
+
+                        step_paper_strategy(grouped=g_mtm)
+                    except Exception:
+                        pass
                 last_mtm_at = _now_iso()
             except Exception:
                 pass

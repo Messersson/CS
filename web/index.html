@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.24.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.25.0" />
   </head>
   <body>
     <!-- 顶部全局命令栏（替代占空间的侧栏） -->
@@ -672,11 +672,28 @@
             <div class="stat-box"><span>总权益</span><b id="paperEquity">--</b></div>
             <div class="stat-box"><span>可用现金</span><b id="paperCash">--</b></div>
             <div class="stat-box"><span>T+7 锁定市值</span><b id="paperLocked">--</b></div>
-            <div class="stat-box"><span>累计收益</span><b id="paperTotalReturn">--</b></div>
+            <div class="stat-box"><span>累计收益 / 超额</span><b id="paperTotalReturn">--</b></div>
             <div class="stat-box"><span>已实现盈亏</span><b id="paperRealized">--</b></div>
             <div class="stat-box"><span>未实现盈亏</span><b id="paperUnrealized">--</b></div>
             <div class="stat-box"><span>当前回撤</span><b id="paperDrawdown">--</b></div>
             <div class="stat-box"><span>累计费用</span><b id="paperFees">--</b></div>
+            <div class="stat-box"><span>夏普 / PSR</span><b id="paperSharpe">--</b></div>
+            <div class="stat-box"><span>平仓胜率 / 笔数</span><b id="paperWinRate">--</b></div>
+            <div class="stat-box"><span>等权基准收益</span><b id="paperBenchReturn">--</b></div>
+            <div class="stat-box"><span>T+7 拦截次数</span><b id="paperT7Blocks">--</b></div>
+          </div>
+
+          <div class="capital-bar" style="margin-bottom:12px;border-color:rgba(59,130,246,0.34)">
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+              <label class="inline-check" style="font-weight:600">
+                <input id="paperAutoToggle" type="checkbox" checked />
+                <span>自动跟随 AI 信号（T+1 收盘成交）</span>
+              </label>
+              <span class="card-sub" id="paperAutoMeta">等待加载自动策略状态...</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;margin-left:auto">
+              <button id="paperAutoStepBtn" class="btn btn-ghost" style="height:28px;padding:0 10px;font-size:11.5px" type="button">立即执行一轮自动策略</button>
+            </div>
           </div>
           <div class="toolbar-row" style="margin-bottom:12px">
             <label><span>标的（仅支持真实行情）</span>
@@ -702,6 +719,15 @@
                 <tr><th>标的</th><th>买入日</th><th>解锁日</th><th>状态</th><th class="is-num">数量</th><th class="is-num">成本价</th><th class="is-num">现价</th><th class="is-num">浮动盈亏</th></tr>
               </thead>
               <tbody id="paperPositions"></tbody>
+            </table>
+          </div>
+          <h4 class="sub-head" style="margin-bottom:6px">自动策略待成交挂单（跟随 AI 托管 · 下一交易日收盘成交）</h4>
+          <div class="table-wrap" style="margin-bottom:12px">
+            <table>
+              <thead>
+                <tr><th>方向</th><th>标的</th><th>信号日</th><th class="is-num">参考价</th><th>预算 / 数量上限</th><th>触发原因</th></tr>
+              </thead>
+              <tbody id="paperAutoPending"><tr><td colspan="6" class="table-empty">暂无自动跟随待成交挂单</td></tr></tbody>
             </table>
           </div>
           <h4 class="sub-head" style="margin-bottom:6px">委托与风控审计流水</h4>
@@ -1331,6 +1357,27 @@
             </article>
           </div>
 
+          <article class="card ap-subcard" style="margin-bottom:14px">
+            <div class="card-head" style="margin-bottom:8px">
+              <div>
+                <h3>平台成交 CSV 只读对账 &amp; 幂等回写</h3>
+                <span class="card-sub">标准列：<code>date,platform,action,item_id,qty,price,fee,order_id</code>（支持倒序导出、FIFO 跨平台匹配与 <code>external_key</code> 防重）</span>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                <label class="inline-check" style="font-size:11.5px;margin-right:4px" title="勾选时同步扣减/增加对应平台余额；取消勾选则作为存量持仓计入本金">
+                  <input id="rdBrokerUpdateBal" type="checkbox" checked />
+                  <span>同步更新余额</span>
+                </label>
+                <button id="rdBrokerTplBtn" class="btn btn-ghost" style="height:28px;padding:0 10px;font-size:11.5px" type="button">填入表头模板</button>
+                <button id="rdReconcileBtn" class="btn btn-ghost" style="height:28px;padding:0 10px;font-size:11.5px" type="button">只读对账</button>
+                <button id="rdBrokerPreviewBtn" class="btn btn-ghost" style="height:28px;padding:0 10px;font-size:11.5px" type="button">预览导入</button>
+                <button id="rdBrokerApplyBtn" class="btn btn-primary" style="height:28px;padding:0 10px;font-size:11.5px" type="button">确认幂等回写</button>
+              </div>
+            </div>
+            <textarea id="rdBrokerCsv" class="ctrl-input rd-csv-textarea" rows="4" placeholder="date,platform,action,item_id,qty,price,fee,order_id&#10;2026-12-20,BUFF,BUY,AK-47 | Redline (Field-Tested),1,175.00,0,ORD-001"></textarea>
+            <div id="rdBrokerResult" class="alert-banner" style="display:none;margin-top:8px"></div>
+          </article>
+
           <div class="grid-2">
             <article class="card ap-subcard">
               <div class="card-head" style="margin-bottom:8px">
@@ -1702,6 +1749,6 @@
       </div>
     </div>
 
-    <script src="/assets/app.js?v=1.24.0"></script>
+    <script src="/assets/app.js?v=1.25.0"></script>
   </body>
 </html>
