@@ -919,12 +919,32 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
                 # 自动盯市更新 AI 托管账户净值与止盈止损
                 mark_autopilot_live(execute_exits=True)
 
-                # 自动盯市更新模拟实盘账户净值，并按启用状态跟随 AI 信号（T+1 成交）
+                # 自动盯市与自动调仓：有 ≥20 个真实标的时，自动完成到期的 T+1 挂单成交并规划今日新买单
                 g_mtm, _ = load_real_kline_dataset()
                 if g_mtm:
                     quotes_mtm = {iid: float(recs[-1].price) for iid, recs in g_mtm.items() if recs and recs[-1].price > 0}
                     if quotes_mtm:
                         mark_paper_mtm(quotes_mtm)
+                    if len(g_mtm) >= 20:
+                        try:
+                            from .ai_autopilot import _latest_real_closes, step_autopilot_live
+
+                            ap_now = load_autopilot_account()
+                            as_of_d, _ = _latest_real_closes(g_mtm)
+                            as_of_iso = as_of_d.isoformat()
+                            has_due_pending = any(
+                                str(o.get("signal_date") or "") < as_of_iso
+                                for o in (ap_now.get("pending_buys") or []) + (ap_now.get("pending_sells") or [])
+                            )
+                            need_step = (
+                                str(ap_now.get("last_step_date") or "") != date.today().isoformat()
+                                or has_due_pending
+                            )
+                            if need_step and not ap_now.get("kill_switch_triggered"):
+                                # 不传 grouped，确保 is_real_data=True，正常写入在线监控、校准版本与训练日志
+                                step_autopilot_live()
+                        except Exception:
+                            pass
                     try:
                         from .paper_strategy import step_paper_strategy
 
