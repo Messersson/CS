@@ -302,11 +302,20 @@ def _read_cache(path: Path, key: str) -> list[dict[str, Any]]:
     return rows if isinstance(rows, list) else []
 
 
-def _write_cache(path: Path, key: str, rows: list[dict[str, Any]]) -> None:
+def _write_cache(
+    path: Path,
+    key: str,
+    rows: list[dict[str, Any]],
+    *,
+    market_hash_name: str | None = None,
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {"fetched_at": _now_iso(), key: rows}
+    if market_hash_name:
+        payload["market_hash_name"] = market_hash_name
     tmp = path.with_name(f".{path.name}.{threading.get_ident()}.tmp")
     tmp.write_text(
-        json.dumps({"fetched_at": _now_iso(), key: rows}, ensure_ascii=False, separators=(",", ":")),
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
         encoding="utf-8",
     )
     os.replace(tmp, path)
@@ -543,7 +552,7 @@ def load_item_kline(
     try:
         rows = _request_json("/open/cs2/item/v1/kline", method="POST", payload=payload)
         normalized = _normalize_kline_rows(rows)
-        _write_cache(cache_path, "kline", normalized)
+        _write_cache(cache_path, "kline", normalized, market_hash_name=market_hash_name)
         return normalized
     except SteamDTOpenAPIError:
         if allow_cache_fallback:
@@ -596,7 +605,7 @@ def load_item_hourly_kline(
                         parsed["ts"] = ts
                     bars.append(parsed)
         bars.sort(key=lambda r: (r.get("ts") or 0, str(r["date"])))
-        _write_cache(cache_path, "bars", bars)
+        _write_cache(cache_path, "bars", bars, market_hash_name=market_hash_name)
         return bars
     except SteamDTOpenAPIError:
         if allow_cache_fallback:

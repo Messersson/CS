@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import mimetypes
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
@@ -72,6 +74,10 @@ from .training_manifest import build_training_data_inventory
 _NAMES_CACHE: tuple[float, dict[str, str]] | None = None
 _ITEMS_CACHE: dict[tuple[bool, int], tuple[float, list[dict[str, object]]]] = {}
 _NAMES_CACHE_TTL = 30.0
+_DIR_SCAN_CACHE: dict[tuple[int, float, str, int, str], tuple[float, dict[str, object]]] = {}
+_DIR_SCAN_CACHE_TTL = 120.0
+_STATIC_CACHE: dict[str, tuple[int, int, bytes, bytes, str]] = {}
+_RESPONSE_CACHE_LOCK = threading.RLock()
 from .secret_store import (
     clear_steamdt_api_key,
     get_steamdt_key_status,
@@ -130,7 +136,7 @@ from .vnpy_bridge import build_vnpy_status, run_vnpy_market_report, run_vnpy_rep
 
 
 def _json_bytes(payload: object) -> bytes:
-    return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def _q_float(params: dict[str, list[str]], name: str, default: float | None) -> float | None:
@@ -475,7 +481,7 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/vnpy/market-report":
                 self._handle_vnpy_market_report(parsed.query)
             else:
-                self._send_static(parsed.path)
+                self._send_static(parsed.path, parsed.query)
         except GPTForecastError as exc:
             self._send_json({"error": str(exc)}, status=exc.status)
         except SteamDTOpenAPIError as exc:
@@ -874,6 +880,13 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         focus = params.get("focus", ["all"])[0].strip().lower() or "all"
         grouped_real, _ = load_real_kline_dataset()
         latest_date = max((recs[-1].date for recs in grouped_real.values() if recs), default=None)
+        cache_key = (horizon, round(threshold, 4), focus, len(grouped_real), latest_date.isoformat() if latest_date else "")
+        now = time.monotonic()
+        with _RESPONSE_CACHE_LOCK:
+            hit = _DIR_SCAN_CACHE.get(cache_key)
+        if hit is not None and (now - hit[0]) < _DIR_SCAN_CACHE_TTL:
+            self._send_json(hit[1])
+            return
         rows: list[dict[str, object]] = []
         for item_id, recs in sorted(grouped_real.items()):
             if not recs or (latest_date is not None and recs[-1].date != latest_date):
@@ -881,7 +894,9 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             px = float(recs[-1].price)
             if not item_matches_focus(item_id, px, focus):
                 continue
-            sig = predict_direction_signal(recs, horizon=horizon, confidence_threshold=threshold)
+            sig = dict(predict_direction_signal(recs, horizon=horizon, confidence_threshold=threshold))
+            # 扫描列表剔除冗余的校准明细大对象，大幅压缩 JSON 体积（单品详情仍保留完整字段）
+            sig.pop("calibration", None)
             rows.append(
                 {
                     "item_id": item_id,
@@ -893,18 +908,21 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             )
         rows.sort(key=lambda r: float(r.get("confidence_margin", 0.0)), reverse=True)
         high_conf = [r for r in rows if r.get("direction") != "ABSTAIN"]
-        self._send_json(
-            {
-                "horizon": horizon,
-                "threshold": threshold,
-                "focus": focus,
-                "pool_total": len(grouped_real),
-                "total_items": len(rows),
-                "actionable_count": len(high_conf),
-                "abstain_count": len(rows) - len(high_conf),
-                "items": rows,
-            }
-        )
+        payload: dict[str, object] = {
+            "horizon": horizon,
+            "threshold": threshold,
+            "focus": focus,
+            "pool_total": len(grouped_real),
+            "total_items": len(rows),
+            "actionable_count": len(high_conf),
+            "abstain_count": len(rows) - len(high_conf),
+            "items": rows,
+        }
+        with _RESPONSE_CACHE_LOCK:
+            if len(_DIR_SCAN_CACHE) >= 24:
+                _DIR_SCAN_CACHE.clear()
+            _DIR_SCAN_CACHE[cache_key] = (time.monotonic(), payload)
+        self._send_json(payload)
 
     def _handle_tracker_summary(self, query: str) -> None:
         params = parse_qs(query)
@@ -1228,16 +1246,24 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "same-origin")
         super().end_headers()
 
+    def _accepts_gzip(self) -> bool:
+        return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+
     def _send_json(self, payload: object, status: int = 200) -> None:
-        body = _json_bytes(payload)
+        raw = _json_bytes(payload)
+        use_gz = len(raw) >= 1024 and self._accepts_gzip()
+        body = gzip.compress(raw, compresslevel=5) if use_gz else raw
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_static(self, request_path: str) -> None:
+    def _send_static(self, request_path: str, query: str = "") -> None:
         relative = "index.html" if request_path in {"", "/"} else request_path.lstrip("/")
         file_path = (WEB_DIR / relative).resolve()
         if WEB_DIR.resolve() not in file_path.parents and file_path != WEB_DIR.resolve():
@@ -1246,13 +1272,34 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         if not file_path.exists() or not file_path.is_file():
             self._send_json({"error": "Not found"}, status=404)
             return
-        body = file_path.read_bytes()
-        content_type = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
-        if file_path.suffix in {".html", ".css", ".js"}:
-            content_type += "; charset=utf-8"
+        fkey = str(file_path)
+        st = file_path.stat()
+        with _RESPONSE_CACHE_LOCK:
+            cached = _STATIC_CACHE.get(fkey)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            _, _, raw, gz_body, content_type = cached
+        else:
+            raw = file_path.read_bytes()
+            content_type = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
+            if file_path.suffix in {".html", ".css", ".js"}:
+                content_type += "; charset=utf-8"
+            gz_body = (
+                gzip.compress(raw, compresslevel=6)
+                if file_path.suffix in {".html", ".css", ".js", ".svg", ".json"} and len(raw) >= 1024
+                else b""
+            )
+            with _RESPONSE_CACHE_LOCK:
+                _STATIC_CACHE[fkey] = (st.st_mtime_ns, st.st_size, raw, gz_body, content_type)
+        use_gz = bool(gz_body) and self._accepts_gzip()
+        body = gz_body if use_gz else raw
         self.send_response(200)
         self.send_header("Content-Type", content_type)
-        if file_path.suffix in {".html", ".css", ".js"}:
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        if file_path.suffix in {".css", ".js"} and "v=" in query:
+            self.send_header("Cache-Control", "public, max-age=86400")
+        elif file_path.suffix in {".html", ".css", ".js"}:
             self.send_header("Cache-Control", "no-store, must-revalidate")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -1288,6 +1335,15 @@ def main() -> None:
     print(f"Project root: {ROOT_DIR}")
     start_auto_sync_worker()
     print("Background SteamDT auto-sync worker started (every 30m).")
+
+    def _warmup_caches() -> None:
+        try:
+            load_real_kline_dataset()
+            get_market_overview(refresh=False)
+        except Exception:
+            pass
+
+    threading.Thread(target=_warmup_caches, name="server-warmup", daemon=True).start()
     server = ThreadingHTTPServer((args.host, args.port), QuantRequestHandler)
     server.serve_forever()
 

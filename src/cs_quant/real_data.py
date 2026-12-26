@@ -98,16 +98,33 @@ def _prefix_of_kline_file(file_name: str) -> tuple[str, int]:
 
 _KNOWN_NAMES_CACHE: dict[str, str] | None = None
 _ZH_DISPLAY_NAMES_CACHE: dict[str, str] | None = None
+_KNOWN_NAMES_BASE_SIG: tuple[bool, int, int] | None = None
 
 
 def _ensure_item_caches() -> tuple[dict[str, str], dict[str, str]]:
-    """一次性加载 base_items 与快照，同时建立 slug→英文名 与 英文名→官方中文名 内存缓存。"""
-    global _KNOWN_NAMES_CACHE, _ZH_DISPLAY_NAMES_CACHE
-    if _KNOWN_NAMES_CACHE is not None and _ZH_DISPLAY_NAMES_CACHE is not None:
+    """一次性加载 base_items、内置核心池与快照，建立 slug→规范英文名 与 官方中文名 缓存。
+
+    当 ``steamdt_base_items.json`` 后续刚拉取完成或更新时自动重建，避免新服务器长期退化为残缺 slug 名。
+    """
+    global _KNOWN_NAMES_CACHE, _ZH_DISPLAY_NAMES_CACHE, _KNOWN_NAMES_BASE_SIG
+    base_path = DATA_DIR / "steamdt_base_items.json"
+    base_sig = _file_sig(base_path)
+    if (
+        _KNOWN_NAMES_CACHE is not None
+        and _ZH_DISPLAY_NAMES_CACHE is not None
+        and _KNOWN_NAMES_BASE_SIG == base_sig
+    ):
         return _KNOWN_NAMES_CACHE, _ZH_DISPLAY_NAMES_CACHE
     mapping: dict[str, str] = {}
     zh_map: dict[str, str] = {}
-    base_path = DATA_DIR / "steamdt_base_items.json"
+    # 先注入内置 CORE_LIQUID_ITEMS，确保新部署服务器即使尚无 base_items.json 也绝不会出现残缺 slug 名
+    try:
+        from .auto_sync import CORE_LIQUID_ITEMS, PRIORITY_SYNC_ITEMS
+
+        for mhn in (*PRIORITY_SYNC_ITEMS, *CORE_LIQUID_ITEMS):
+            mapping[_slug_of(mhn)] = mhn
+    except Exception:
+        pass
     if base_path.exists():
         try:
             payload = json.loads(base_path.read_text(encoding="utf-8"))
@@ -125,6 +142,7 @@ def _ensure_item_caches() -> tuple[dict[str, str], dict[str, str]]:
         mapping[_slug_of(mhn)] = mhn
     _KNOWN_NAMES_CACHE = mapping
     _ZH_DISPLAY_NAMES_CACHE = zh_map
+    _KNOWN_NAMES_BASE_SIG = base_sig
     return mapping, zh_map
 
 
@@ -511,6 +529,9 @@ def load_real_kline_dataset(
             if not isinstance(kline, list) or not kline:
                 return None
             slug, ktype = _prefix_of_kline_file(path.name)
+            mhn_in_file = str(payload.get("market_hash_name") or "").strip() if isinstance(payload, dict) else ""
+            if mhn_in_file and slug not in slug_to_name:
+                slug_to_name[slug] = mhn_in_file
             _KLINE_FILE_CACHE[fkey] = (st.st_mtime_ns, st.st_size, slug, ktype, kline)
             return (slug, ktype, path, kline)
 

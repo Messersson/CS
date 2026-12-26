@@ -9,6 +9,16 @@
 
 ---
 
+## [1.27.1] - 2026-12-26
+
+### 性能优化与修复（全站 HTTP Gzip 压缩 + 方向扫描缓存 + 根治冷启动残缺饰品名）
+- **全站响应开启 Gzip 压缩 + 紧凑 JSON**（`src/cs_quant/api_server.py`）：移除 `indent=2` 冗余空白，并对 ≥1KB 的 API JSON 与静态 JS/CSS/HTML 启用 `Accept-Encoding: gzip` 传输压缩与静态内存双缓存（`?v=` 版本化静态资源支持 `max-age=86400` 强缓存），将 `/api/direction/scan`、`/api/items`、`/api/data/real-status`、`app.js` 传输体积压缩 **10×~20×**，大幅降低远程服务器公网读取延迟。
+- **`/api/direction/scan` 120s 缓存与精简**（`src/cs_quant/api_server.py`）：扫描结果按 `(horizon, threshold, focus, pool_count, latest_date)` 缓存 120 秒并剔除每行重复的 `calibration` 嵌套明细，复查耗时由 `15.3s` 降至毫秒级。
+- **服务启动后台预热**（`src/cs_quant/api_server.py`）：启动后自动异步预热真实数据集与大盘概览缓存，减少首个访客冷启动等待。
+- **根治新服务器冷启动残缺饰品名（如 `AK-47 Asiimov Battle-Scarred`）**（`src/cs_quant/real_data.py`、`src/cs_quant/steamdt_openapi.py`）：缓存 JSON 自带 canonical `market_hash_name`；`_ensure_item_caches()` 启动即预置 `CORE_LIQUID_ITEMS` 映射且随 `steamdt_base_items.json` 更新自动重建中文名字典。
+
+---
+
 ## [1.27.0] - 2026-12-26
 
 ### 性能优化（服务器冷同步 & 单品分析加载大幅提速）
