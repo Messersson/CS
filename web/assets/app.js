@@ -372,6 +372,108 @@ async function runForecast() {
   }
 }
 
+const _radarPagerState = {
+  items: [],
+  page: 1,
+  pageSize: 20,
+};
+
+function renderRadarPage() {
+  const tbody = byId("radarRows");
+  const pager = byId("radarPager");
+  if (!tbody) return;
+  const all = _radarPagerState.items || [];
+  const total = all.length;
+  if (!total) {
+    tbody.innerHTML = '<tr><td colspan="7" class="table-empty">当前筛选条件下暂无高置信标的</td></tr>';
+    if (pager) pager.hidden = true;
+    return;
+  }
+  const pageSize = Math.max(1, Number(_radarPagerState.pageSize) || 20);
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  if (_radarPagerState.page > totalPages) _radarPagerState.page = totalPages;
+  if (_radarPagerState.page < 1) _radarPagerState.page = 1;
+  const page = _radarPagerState.page;
+  const start = (page - 1) * pageSize;
+  const slice = all.slice(start, start + pageSize);
+
+  tbody.innerHTML = "";
+  slice.forEach((r) => {
+    const p = Number(r.p_up ?? 0.5);
+    const isUp = p >= 0.5;
+    const wPct = Math.min(50, Math.abs(p - 0.5) * 100);
+    const barStyle = isUp
+      ? `left:50%;width:${wPct}%;background:var(--up)`
+      : `left:${50 - wPct}%;width:${wPct}%;background:var(--down)`;
+    const dirLabel = r.direction === "UP" ? "看涨 UP" : r.direction === "DOWN" ? "看跌 DOWN" : "观望";
+    const dirCls = r.direction === "UP" ? "pill-up" : r.direction === "DOWN" ? "pill-live" : "pill-warn";
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td><span class="clickable-item" data-jump-item="${escapeHtml(r.item_id)}" title="${escapeHtml(r.item_id)}">${escapeHtml(itemName(r.item_id))}</span></td>
+      <td class="is-num">${money(r.last_price)}</td>
+      <td><span class="pill ${dirCls}">${dirLabel}</span></td>
+      <td>${escapeHtml(r.confidence_tier || "--")}</td>
+      <td class="is-num ${isUp ? "is-up" : "is-down"}">${percent(p, 1)}</td>
+      <td><div class="prob-gauge"><i style="${barStyle}"></i></div></td>
+      <td>${escapeHtml((r.drivers || []).slice(0, 1).join(""))}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+  tbody.querySelectorAll("[data-jump-item]").forEach((el) => {
+    el.addEventListener("click", () => jumpToItem(el.dataset.jumpItem));
+  });
+
+  if (!pager) return;
+  pager.hidden = false;
+  const end = Math.min(total, start + slice.length);
+  const nums = [];
+  const win = 2;
+  for (let i = 1; i <= totalPages; i++) {
+    if (i === 1 || i === totalPages || (i >= page - win && i <= page + win)) {
+      nums.push(i);
+    } else if (nums[nums.length - 1] !== "...") {
+      nums.push("...");
+    }
+  }
+  const pageBtns = nums
+    .map((n) =>
+      n === "..."
+        ? `<span class="pager-ellipsis">…</span>`
+        : `<button type="button" class="pager-btn${n === page ? " is-active" : ""}" data-radar-page="${n}">${n}</button>`
+    )
+    .join("");
+  pager.innerHTML = `
+    <span class="pager-info">第 ${page} / ${totalPages} 页 · 共 ${total} 条（显示 ${start + 1}–${end}）</span>
+    <div class="pager-controls">
+      <select id="radarPageSizeSelect" class="ctrl-select pager-size" aria-label="每页条数">
+        <option value="20"${pageSize === 20 ? " selected" : ""}>20 条/页</option>
+        <option value="50"${pageSize === 50 ? " selected" : ""}>50 条/页</option>
+        <option value="100"${pageSize === 100 ? " selected" : ""}>100 条/页</option>
+      </select>
+      <button type="button" class="pager-btn" data-radar-page="1"${page <= 1 ? " disabled" : ""}>首页</button>
+      <button type="button" class="pager-btn" data-radar-page="${page - 1}"${page <= 1 ? " disabled" : ""}>上一页</button>
+      ${pageBtns}
+      <button type="button" class="pager-btn" data-radar-page="${page + 1}"${page >= totalPages ? " disabled" : ""}>下一页</button>
+      <button type="button" class="pager-btn" data-radar-page="${totalPages}"${page >= totalPages ? " disabled" : ""}>末页</button>
+    </div>
+  `;
+  pager.querySelectorAll("[data-radar-page]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = Number(btn.dataset.radarPage);
+      if (!Number.isFinite(next) || next < 1 || next > totalPages || next === page) return;
+      _radarPagerState.page = next;
+      renderRadarPage();
+      const wrap = tbody.closest(".table-wrap");
+      if (wrap) wrap.scrollTop = 0;
+    });
+  });
+  byId("radarPageSizeSelect")?.addEventListener("change", (e) => {
+    _radarPagerState.pageSize = Number(e.target.value) || 20;
+    _radarPagerState.page = 1;
+    renderRadarPage();
+  });
+}
+
 async function runDirectionRadar() {
   const btn = byId("radarScanBtn");
   const horizon = byId("radarHorizon")?.value || "3";
@@ -391,32 +493,9 @@ async function runDirectionRadar() {
     byId("rdAbstain").textContent = d.abstain_count;
     byId("radarMeta").textContent = `H=${d.horizon}天 · τ=${d.threshold} · 已过滤 ${d.abstain_count} 个低把握标的`;
 
-    const tbody = byId("radarRows");
-    tbody.innerHTML = "";
-    items.forEach((r) => {
-      const p = Number(r.p_up ?? 0.5);
-      const isUp = p >= 0.5;
-      const wPct = Math.min(50, Math.abs(p - 0.5) * 100);
-      const barStyle = isUp
-        ? `left:50%;width:${wPct}%;background:var(--up)`
-        : `left:${50 - wPct}%;width:${wPct}%;background:var(--down)`;
-      const dirLabel = r.direction === "UP" ? "看涨 UP" : r.direction === "DOWN" ? "看跌 DOWN" : "观望";
-      const dirCls = r.direction === "UP" ? "pill-up" : r.direction === "DOWN" ? "pill-live" : "pill-warn";
-      const tr = document.createElement("tr");
-      tr.innerHTML = `
-        <td><span class="clickable-item" data-jump-item="${escapeHtml(r.item_id)}" title="${escapeHtml(r.item_id)}">${escapeHtml(itemName(r.item_id))}</span></td>
-        <td class="is-num">${money(r.last_price)}</td>
-        <td><span class="pill ${dirCls}">${dirLabel}</span></td>
-        <td>${escapeHtml(r.confidence_tier || "--")}</td>
-        <td class="is-num ${isUp ? "is-up" : "is-down"}">${percent(p, 1)}</td>
-        <td><div class="prob-gauge"><i style="${barStyle}"></i></div></td>
-        <td>${escapeHtml((r.drivers || []).slice(0, 1).join(""))}</td>
-      `;
-      tbody.appendChild(tr);
-    });
-    tbody.querySelectorAll("[data-jump-item]").forEach((el) => {
-      el.addEventListener("click", () => jumpToItem(el.dataset.jumpItem));
-    });
+    _radarPagerState.items = items;
+    _radarPagerState.page = 1;
+    renderRadarPage();
     state.radarLoaded = true;
   } catch (err) {
     byId("radarMeta").textContent = `扫描失败：${err.message || err}`;
