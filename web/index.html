@@ -876,6 +876,11 @@
               <input id="apDiversifyTiers" type="checkbox" checked />
               <span>分散价位档+多买</span>
             </label>
+            <label class="inline-check" title="开启时额外叠加双边半价差 0.8% + 滑点 0.4%（BUFF 约 4.9% 往返）严格防守；关闭时仅要求扣真实卖出手续费后净预期 > 0，能买尽买不闲置" style="align-self:flex-end;padding-bottom:6px">
+              <input id="apCostStressCheck" type="checkbox" checked />
+              <span>保守压力门槛</span>
+            </label>
+            <button id="apSaveConfigBtn" class="btn btn-ghost" style="height:30px;padding:0 10px;font-size:12px;align-self:flex-end" type="button" title="把上方参数原地保存到当前持续托管账户（不清空现金与持仓）">保存配置</button>
           </div>
 
           <div id="apVerdictBanner" class="alert-banner" style="display:none;margin-bottom:12px"></div>

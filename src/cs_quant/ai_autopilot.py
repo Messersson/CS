@@ -2561,6 +2561,32 @@ def load_autopilot_account(path: Path = DEFAULT_AUTOPILOT_FILE) -> dict[str, Any
     return acc
 
 
+def update_autopilot_config(
+    overrides: dict[str, Any],
+    *,
+    grouped: dict[str, list[MarketRecord]] | None = None,
+    path: Path = DEFAULT_AUTOPILOT_FILE,
+) -> dict[str, Any]:
+    """原地更新已有持续托管账户的策略配置（保留现金、持仓、成交历史与 T+7 锁定，绝不篡改 initial_capital）。"""
+    acc = load_autopilot_account(path)
+    cur = dict(acc.get("config") or {})
+    allowed_keys = {
+        "platform", "cost_mode", "fee_rate", "withdraw_fee_rate", "engine", "focus",
+        "horizon", "lookback_days", "rebalance_every", "refit_every", "max_positions",
+        "max_single_weight", "cash_reserve", "buy_threshold", "stop_loss", "take_profit",
+        "max_hold_days", "max_drawdown_limit", "sizing_mode", "diversify_tiers",
+        "cost_stress_check", "max_category_weight", "max_pair_correlation",
+        "dd_throttle_start", "capacity_check", "max_liquidity_participation",
+    }
+    for k, v in (overrides or {}).items():
+        if k in allowed_keys and v is not None:
+            cur[k] = v
+    cur["initial_capital"] = float((acc.get("config") or {}).get("initial_capital", 100_000.0))
+    acc["config"] = asdict(AutopilotConfig(**cur).normalized())
+    save_autopilot_account(acc, path)
+    return build_autopilot_snapshot(acc, grouped=grouped)
+
+
 def reset_autopilot_account(
     cfg: AutopilotConfig | dict[str, Any] | None = None,
     *,
@@ -3119,6 +3145,7 @@ def step_autopilot_live(
     monitor_path: Path | None = None,
     experiment_path: Path | None = None,
     calibration_state_path: Path | None = None,
+    force_replan: bool = False,
 ) -> dict[str, Any]:
     """用最新真实行情重训/打分并执行一轮 AI 自动买卖调仓。
 
@@ -3299,7 +3326,10 @@ def step_autopilot_live(
     # 2) 生成下一交易日待成交买单（不再用当日收盘价立即成交）
     top_signals_note: list[str] = []
     note = ""
-    already_stepped = str(account.get("last_step_date") or "") == today.isoformat()
+    already_stepped = (
+        str(account.get("last_step_date") or "") == today.isoformat()
+        and not (force_replan and not (account.get("pending_buys") or []))
+    )
     if account.get("kill_switch_triggered"):
         note = str(account.get("kill_switch_reason") or "已触发熔断，暂停新开仓")
     elif already_stepped:

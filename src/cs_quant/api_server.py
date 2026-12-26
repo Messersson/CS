@@ -33,6 +33,7 @@ from .ai_autopilot import (
     reset_autopilot_account,
     run_autopilot_simulation,
     step_autopilot_live,
+    update_autopilot_config,
     withdraw_from_autopilot,
 )
 from .market_boards import evaluate_board_forecasts
@@ -703,8 +704,12 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 if seed_days > 0:
                     raise ValueError("托管账户必须严格从当前日以纯现金起算，已禁止回溯历史日期初始化")
                 self._send_json({"ok": True, "autopilot": reset_autopilot_account(cfg_dict)})
+            elif parsed.path == "/api/autopilot/config":
+                cfg_dict = _autopilot_cfg_from_body(body)
+                self._send_json({"ok": True, "autopilot": update_autopilot_config(cfg_dict)})
             elif parsed.path == "/api/autopilot/step":
-                self._send_json({"ok": True, "autopilot": step_autopilot_live()})
+                force_replan = bool(body.get("force_replan", False))
+                self._send_json({"ok": True, "autopilot": step_autopilot_live(force_replan=force_replan)})
             elif parsed.path == "/api/autopilot/mark":
                 execute_exits = bool(body.get("execute_exits", True))
                 self._send_json({"ok": True, "autopilot": mark_autopilot_live(execute_exits=execute_exits)})

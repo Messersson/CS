@@ -2301,11 +2301,12 @@ function readAutopilotConfig(initialCapital) {
     sizing_mode: byId("apSizing")?.value || "inverse_vol",
     cash_reserve: (byId("apSizing")?.value || "inverse_vol") === "max_return" ? 0.0 : 0.10,
     diversify_tiers: byId("apDiversifyTiers") ? Boolean(byId("apDiversifyTiers").checked) : true,
+    cost_stress_check: byId("apCostStressCheck") ? Boolean(byId("apCostStressCheck").checked) : true,
   };
 }
 
 function setAutopilotButtonsDisabled(disabled) {
-  ["apRunSimBtn", "apStepLiveBtn", "apMarkLiveBtn", "apResetLiveBtn"].forEach((id) => {
+  ["apRunSimBtn", "apStepLiveBtn", "apMarkLiveBtn", "apResetLiveBtn", "apSaveConfigBtn"].forEach((id) => {
     const el = byId(id);
     if (el) el.disabled = disabled;
   });
@@ -2371,11 +2372,11 @@ async function loadAutopilotLive() {
   }
 }
 
-async function stepAutopilotLive() {
+async function stepAutopilotLive(forceReplan = false) {
   setAutopilotButtonsDisabled(true);
   byId("apSubtitle").textContent = "正在使用最新真实行情打分并执行一轮 AI 自动调仓...";
   try {
-    const { ok, data } = await postJson("/api/autopilot/step", {});
+    const { ok, data } = await postJson("/api/autopilot/step", { force_replan: Boolean(forceReplan) });
     if (ok && data.autopilot) {
       state.autopilotData = data.autopilot;
       state.autopilotHoverIdx = -1;
@@ -2441,6 +2442,26 @@ function renderAutopilot(ap, mode = "sim") {
   byId("apSubtitle").textContent = `${isLive ? "持续托管账户（已持久化）" : "历史真实演练"} · ${engName} · 标的池 ${s.universe_size ?? 0} 品 · 窗口 ${s.window_start || "--"} ~ ${s.window_end || "--"}`;
   byId("apCostSummaryPill").textContent = `${(s.platform || "buff").toUpperCase()} 交易${percent(s.fee_rate ?? 0.025, 2)} · 提现${percent(s.withdraw_fee_rate ?? 0.01, 2)} · T+${s.trade_lock_days ?? 7}`;
 
+  const cfgSync = ap.config || {};
+  if (isLive && byId("apCostStressCheck")) byId("apCostStressCheck").checked = cfgSync.cost_stress_check !== false;
+  if (isLive && byId("apPlatform") && cfgSync.platform && document.activeElement !== byId("apPlatform")) {
+    byId("apPlatform").value = cfgSync.platform;
+  }
+  if (isLive && byId("apThreshold") && cfgSync.buy_threshold != null && document.activeElement !== byId("apThreshold")) {
+    byId("apThreshold").value = Number(cfgSync.buy_threshold);
+  }
+  if (isLive && byId("apMaxPos") && cfgSync.max_positions != null && document.activeElement !== byId("apMaxPos")) {
+    byId("apMaxPos").value = Number(cfgSync.max_positions);
+  }
+  if (isLive && byId("apMaxWeight") && cfgSync.max_single_weight != null && document.activeElement !== byId("apMaxWeight")) {
+    byId("apMaxWeight").value = Math.round(Number(cfgSync.max_single_weight) * 100);
+  }
+  if (isLive && byId("apSizing") && cfgSync.sizing_mode && document.activeElement !== byId("apSizing")) {
+    byId("apSizing").value = cfgSync.sizing_mode;
+  }
+  if (isLive && byId("apFeeRate") && cfgSync.fee_rate != null && document.activeElement !== byId("apFeeRate")) {
+    byId("apFeeRate").value = (Number(cfgSync.fee_rate) * 100).toFixed(1);
+  }
   const w = ap.wallet || null;
   const walletBal = isLive ? Number(s.wallet_balance ?? w?.wallet_balance ?? 0) : 0;
   const totalDep = isLive ? Number(s.total_deposited ?? w?.total_deposited ?? s.initial_capital ?? 0) : Number(s.initial_capital ?? 0);
@@ -3381,7 +3402,10 @@ function wireEvents() {
     setTimeout(() => byId("apWalletAmount")?.focus(), 250);
   });
   byId("apRunSimBtn")?.addEventListener("click", runAutopilotSimulation);
-  byId("apStepLiveBtn")?.addEventListener("click", stepAutopilotLive);
+  byId("apStepLiveBtn")?.addEventListener("click", () => {
+    const noPending = !(state.autopilotData?.pending_buys?.length);
+    stepAutopilotLive(noPending);
+  });
   byId("apWalletAllCashBtn")?.addEventListener("click", () => {
     const cash = Number(state.autopilotData?.summary?.cash ?? state.autopilotData?.wallet?.available_cash ?? 0);
     if (byId("apWalletAmount")) byId("apWalletAmount").value = cash > 0 ? cash.toFixed(2) : "";
@@ -3413,22 +3437,45 @@ function wireEvents() {
       setStatus(`提现失败：${data.error || "未知错误"}`);
     }
   });
-  byId("apMaxReturnPresetBtn")?.addEventListener("click", () => {
+  byId("apMaxReturnPresetBtn")?.addEventListener("click", async () => {
     if (byId("apPlatform")) byId("apPlatform").value = "auto_best";
     syncAutopilotPlatformFees();
     if (byId("apFocus")) byId("apFocus").value = "all";
     if (byId("apPnlBasis")) byId("apPnlBasis").value = "in_platform";
-    if (byId("apMaxPos")) byId("apMaxPos").value = "50";
+    if (byId("apMaxPos")) byId("apMaxPos").value = "25";
     if (byId("apMaxWeight")) byId("apMaxWeight").value = "25";
     if (byId("apSizing")) byId("apSizing").value = "max_return";
     if (byId("apDiversifyTiers")) byId("apDiversifyTiers").checked = true;
-    if (byId("apThreshold")) byId("apThreshold").value = "0.08";
-    renderBanner("apVerdictBanner", "已切换「收益最大化 · 多档分散多买」预设", [
-      "不限平台（自动择优低费率 2.0%）、不限品类（全 701 品池）、最多 50 仓位、单品上限 25%、0% 现金缓冲。",
-      "启用「分散价位档+多买」：在保证正预期净收益前提下覆盖 <¥50 / ¥50-99 / ¥100-299 / ¥300-999 / ≥¥1000 档位并回收零头资金尽可能多购入。",
-      "点击「从今日新建空账户」或「运行历史研究回测」即可按该模式执行。",
+    if (byId("apCostStressCheck")) byId("apCostStressCheck").checked = false;
+    if (byId("apThreshold")) byId("apThreshold").value = "0.06";
+    if (state.autopilotMode === "live") {
+      const cap = Number(state.autopilotData?.config?.initial_capital || byId("apCapital")?.value || 10000);
+      const { ok, data } = await postJson("/api/autopilot/config", readAutopilotConfig(cap));
+      if (ok && data?.autopilot) {
+        state.autopilotData = data.autopilot;
+        renderAutopilot(data.autopilot, "live");
+      }
+    }
+    renderBanner("apVerdictBanner", "已启用并保存「能买尽买 · 多档分散」预设", [
+      "不限平台（auto_best 2.0% 最低卖出费）、全 701 品池、最多 25 仓位、单品上限 25%、0% 现金缓冲、置信阈值 0.06。",
+      "已关闭 ~4.9% 保守压力门槛（仍严格要求扣真实卖出费 2.0% 后预期净收益 > 0，且保留 T+1 收盘成交与 T+7 锁定）。",
+      "提示：放宽压力门槛会提高成交率与资金利用率，但抗滑点缓冲变薄，实盘前请充分观察。",
     ]);
-    if (state.autopilotData) renderAutopilot(state.autopilotData, state.autopilotMode);
+  });
+  byId("apSaveConfigBtn")?.addEventListener("click", async () => {
+    const cap = Number(state.autopilotData?.config?.initial_capital || byId("apCapital")?.value || 10000);
+    const { ok, data } = await postJson("/api/autopilot/config", readAutopilotConfig(cap));
+    if (ok && data?.autopilot) {
+      state.autopilotData = data.autopilot;
+      renderAutopilot(data.autopilot, "live");
+      setStatus("已原地保存当前持续托管账户配置（保留现金与持仓）");
+      renderBanner("apVerdictBanner", "配置已保存到当前持续托管账户", [
+        "现金、持仓与历史记录完整保留，未重置账户。",
+        "点击「执行今日 AI 调仓」将立即按新参数生成下一交易日待成交挂单。",
+      ]);
+    } else {
+      renderBanner("apVerdictBanner", "保存配置失败", data?.error || "未知错误");
+    }
   });
   byId("apMarkLiveBtn")?.addEventListener("click", markAutopilotLive);
   byId("apResetLiveBtn")?.addEventListener("click", resetAutopilotLive);
