@@ -15,6 +15,8 @@ data/llm_config.json
 data/steamdt_base_items.json
 data/steamdt_broad_index.json
 data/steamdt_platform_quotes.json
+data/platform_quotes_history.jsonl
+data/training_manifest.json
 data/market_boards_history.jsonl
 data/steamdt_base_probe.json
 data/steamdt_*.html

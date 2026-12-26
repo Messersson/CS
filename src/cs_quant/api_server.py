@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -37,6 +38,10 @@ from .ai_autopilot import (
 from .market_boards import evaluate_board_forecasts
 from .market_overview import fetch_broad_market_index, get_market_overview
 from .platform_compare import analyze_platform_quotes, compare_item_platforms, fetch_batch_platform_quotes
+from .training_manifest import build_training_data_inventory
+
+_NAMES_CACHE: tuple[float, dict[str, str]] | None = None
+_NAMES_CACHE_TTL = 30.0
 from .secret_store import (
     clear_steamdt_api_key,
     get_steamdt_key_status,
@@ -268,7 +273,12 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/tracker/compare":
                 self._handle_tracker_compare(parsed.query)
             elif parsed.path == "/api/tracker/retention":
-                self._send_json({"retention": retention_status()})
+                self._send_json(
+                    {
+                        "retention": retention_status(),
+                        "training_inventory": build_training_data_inventory(save_manifest=False),
+                    }
+                )
             elif parsed.path == "/api/tracker/history-30m":
                 params = parse_qs(parsed.query)
                 item = unquote(params.get("item", [""])[0]).strip()
@@ -657,15 +667,21 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         self._send_json(result, status=200 if result.get("ok") else 400)
 
     def _handle_item_names(self, query: str) -> None:
+        global _NAMES_CACHE
         params = parse_qs(query)
         q = unquote(params.get("q", [""])[0]).strip()
         if q:
             names = get_chinese_name_map(query=q, limit=500)
         else:
-            grouped_default = group_by_item(load_market_data(DEFAULT_DATA_FILE))
-            grouped_real, _ = load_real_kline_dataset()
-            active_ids = sorted(set(grouped_default.keys()) | set(grouped_real.keys()))
-            names = get_chinese_name_map(active_ids)
+            now = time.monotonic()
+            if _NAMES_CACHE is not None and (now - _NAMES_CACHE[0]) < _NAMES_CACHE_TTL:
+                names = _NAMES_CACHE[1]
+            else:
+                grouped_default = group_by_item(load_market_data(DEFAULT_DATA_FILE))
+                grouped_real, _ = load_real_kline_dataset()
+                active_ids = sorted(set(grouped_default.keys()) | set(grouped_real.keys()))
+                names = get_chinese_name_map(active_ids)
+                _NAMES_CACHE = (now, names)
         self._send_json({"names": names, "count": len(names)})
 
     def _handle_items(self, query: str) -> None:

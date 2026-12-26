@@ -12,10 +12,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import threading
 import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -23,6 +24,9 @@ from .config import DATA_DIR
 from .steamdt_openapi import _request_json, openapi_configured
 
 QUOTES_DISK_CACHE = DATA_DIR / "steamdt_platform_quotes.json"
+PLATFORM_QUOTES_HISTORY_FILE = DATA_DIR / "platform_quotes_history.jsonl"
+DEFAULT_SPREAD_RETENTION_DAYS = 90
+_HIST_LOCK = threading.RLock()
 
 #: 各平台真实费率表（买入 0%；卖出交易费；提现至银行卡/支付宝费率）。
 PLATFORM_FEE_SCHEDULE: dict[str, dict[str, Any]] = {
@@ -180,8 +184,143 @@ def _normalize_raw_quotes(rows: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _slot_30m_now() -> str:
+    now = datetime.now(timezone.utc)
+    m = 0 if now.minute < 30 else 30
+    return now.replace(minute=m, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def _append_spread_history(
+    items_quotes: dict[str, list[dict[str, Any]]],
+    *,
+    path: Path = PLATFORM_QUOTES_HISTORY_FILE,
+    retention_days: int = DEFAULT_SPREAD_RETENTION_DAYS,
+) -> int:
+    """将新鲜拉取的多平台真实报价按 30 分钟槽位幂等归档至 JSONL（保留 90 天供价差模型训练）。"""
+    if not items_quotes:
+        return 0
+    slot = _slot_30m_now()
+    today_iso = date.today().isoformat()
+    new_records: list[dict[str, Any]] = []
+    for iid, raw_q in items_quotes.items():
+        if not raw_q:
+            continue
+        cmp = analyze_platform_quotes(iid, raw_q)
+        if not cmp.get("available"):
+            continue
+        bb = cmp["best_buy"]
+        bi = cmp["best_sell_in_platform"]
+        bo = cmp["best_sell_cash_out"]
+        new_records.append(
+            {
+                "date": today_iso,
+                "slot_30m": slot,
+                "item_id": iid,
+                "best_buy_plat": bb["platform"],
+                "best_buy_px": bb["sell_price"],
+                "best_sell_in_plat": bi["platform"],
+                "best_sell_in_net": bi["in_platform_net_sell"],
+                "best_sell_out_plat": bo["platform"],
+                "best_sell_out_net": bo["cash_out_net_sell"],
+                "spread_in_pct": cmp["spread_in_platform_pct"],
+                "spread_out_pct": cmp["spread_cash_out_pct"],
+                "vs_buff_save_out": cmp["vs_buff_save_cash_out"],
+                "platform_count": len(cmp["platforms"]),
+            }
+        )
+    if not new_records:
+        return 0
+
+    cutoff = (date.today() - timedelta(days=max(7, int(retention_days)))).isoformat()
+    with _HIST_LOCK:
+        existing_keys: set[tuple[str, str]] = set()
+        kept_lines: list[str] = []
+        if path.exists():
+            try:
+                for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    s = line.strip()
+                    if not s:
+                        continue
+                    try:
+                        obj = json.loads(s)
+                        if str(obj.get("date") or "") >= cutoff:
+                            kept_lines.append(s)
+                            existing_keys.add((str(obj.get("slot_30m") or ""), str(obj.get("item_id") or "")))
+                    except json.JSONDecodeError:
+                        continue
+            except OSError:
+                pass
+        added = 0
+        for rec in new_records:
+            k = (rec["slot_30m"], rec["item_id"])
+            if k in existing_keys:
+                continue
+            existing_keys.add(k)
+            kept_lines.append(json.dumps(rec, ensure_ascii=False))
+            added += 1
+        if added > 0:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text("\n".join(kept_lines) + "\n", encoding="utf-8")
+                tmp.replace(path)
+            except OSError:
+                return 0
+    return added
+
+
+def get_platform_quotes_history_summary(*, path: Path = PLATFORM_QUOTES_HISTORY_FILE) -> dict[str, Any]:
+    if not path.exists():
+        return {
+            "snapshots": 0,
+            "unique_items": 0,
+            "date_min": "",
+            "date_max": "",
+            "avg_spread_out_pct": 0.0,
+            "size_kb": 0.0,
+            "retention_days": DEFAULT_SPREAD_RETENTION_DAYS,
+        }
+    items: set[str] = set()
+    spreads: list[float] = []
+    d_min = ""
+    d_max = ""
+    cnt = 0
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+                cnt += 1
+                iid = str(obj.get("item_id") or "")
+                if iid:
+                    items.add(iid)
+                dv = str(obj.get("date") or "")
+                if dv:
+                    if not d_min or dv < d_min:
+                        d_min = dv
+                    if not d_max or dv > d_max:
+                        d_max = dv
+                if obj.get("spread_out_pct") is not None:
+                    spreads.append(float(obj["spread_out_pct"]))
+            except (json.JSONDecodeError, TypeError, ValueError):
+                continue
+    except OSError:
+        pass
+    return {
+        "snapshots": cnt,
+        "unique_items": len(items),
+        "date_min": d_min,
+        "date_max": d_max,
+        "avg_spread_out_pct": round(sum(spreads) / len(spreads), 4) if spreads else 0.0,
+        "size_kb": round(path.stat().st_size / 1024.0, 1),
+        "retention_days": DEFAULT_SPREAD_RETENTION_DAYS,
+    }
+
+
 def fetch_item_platform_quotes(item_id: str, *, refresh: bool = False) -> list[dict[str, Any]]:
-    """拉取单个饰品的 SteamDT 官方实时多平台报价（10 分钟内存+磁盘缓存，限流时自动兜底）。"""
+    """拉取单个饰品的 SteamDT 官方实时多平台报价（10 分钟内存+磁盘缓存，限流时自动兜底并归档历史价差）。"""
     iid = str(item_id or "").strip()
     if not iid:
         return []
@@ -200,6 +339,7 @@ def fetch_item_platform_quotes(item_id: str, *, refresh: bool = False) -> list[d
             with _LOCK:
                 _QUOTE_CACHE[iid] = (time.monotonic(), norm)
             _save_disk_cache()
+            _append_spread_history({iid: norm})
             return norm
     except Exception:
         pass
@@ -258,6 +398,7 @@ def fetch_batch_platform_quotes(
                 continue
     if updated:
         _save_disk_cache()
+        _append_spread_history({k: v for k, v in out.items() if v})
 
     for iid in need:
         if iid not in out:

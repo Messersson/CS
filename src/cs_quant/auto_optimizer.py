@@ -502,6 +502,13 @@ def run_optimization_cycle(
         new_version = 1
     now_iso = _now_iso()
     next_auto_dt = (datetime.now(timezone.utc) + timedelta(days=AUTO_OPT_INTERVAL_DAYS)).isoformat()
+    try:
+        from .training_manifest import build_training_data_inventory
+
+        training_inventory = build_training_data_inventory(save_manifest=True)
+    except Exception:
+        training_inventory = {}
+
     bucket_state = {
         "version": new_version,
         "updated_at": now_iso,
@@ -524,6 +531,14 @@ def run_optimization_cycle(
         "k_overrides": k_overrides,
         "direction_weights": trade_feedback["weights"],
         "trade_feedback": trade_feedback,
+        "training_data_inventory": {
+            "total_size_kb": training_inventory.get("total_size_kb"),
+            "source_count": training_inventory.get("source_count"),
+            "boards_matured_pairs": (training_inventory.get("boards_tracking") or {}).get("matured_pairs", 0),
+            "boards_hit_at_10": (training_inventory.get("boards_tracking") or {}).get("hit_at_10", {}),
+            "history_30m_curves": (training_inventory.get("history_30m_summary") or {}).get("total_curves", 0),
+            "platform_spread_snapshots": (training_inventory.get("platform_spreads_summary") or {}).get("snapshots", 0),
+        },
         "bias_audit": bias_audit,
         "recommendations": recommendations,
         "prev_weighted_mape": prev_mape,

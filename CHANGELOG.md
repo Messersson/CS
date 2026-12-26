@@ -9,6 +9,18 @@
 
 ---
 
+## [1.13.0] - 2026-12-26
+
+### 新增与强化（Added / Strengthened）
+- **全链路训练数据永久/长周期留存与自动训练清单（`training_manifest.py`）**：
+  - 新增 `src/cs_quant/training_manifest.py` 与 `data/training_manifest.json`（已 gitignore），统一汇总全部 **7 类真实训练数据源**（真实行情 14d 配对库、主预测台账、每 30 分钟重预测曲线、五大榜单真实 vs 预测7天、多平台价差时序、AI 托管交易与 17 维特征、SteamDT 盘中快照）；
+  - `forecast_history_30m.py` 保留周期由 `14` 天延长至 **`30` 天**（覆盖完整两个 14 天递归自优化周期）；
+  - `platform_compare.py` 新增 **`data/platform_quotes_history.jsonl`**（按 30 分钟槽位幂等追加，保留 **`90` 天**），并接入 `auto_sync.py` 每 30 分钟批量轮询（单次 `/open/cs2/v1/price/batch`）；
+  - `auto_optimizer.py` 每次递归优化自动把榜单 `Hit@10`、30m 重预测曲线数量与多平台价差样本量写入 `model_state.json`；
+  - `GET /api/tracker/retention` 新增返回 `training_inventory`；`/api/items/names` 增加 30s 内存快照缓存消除后台同步期间阻塞。
+
+---
+
 ## [1.12.0] - 2026-12-26
 
 ### 新增（Added）

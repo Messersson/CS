@@ -937,6 +937,27 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
             except Exception:
                 pass
 
+            # 每 30 分钟批量刷新持仓与核心流动标的的多平台实时报价并归档价差历史（1 次 batch 请求）
+            try:
+                from .platform_compare import fetch_batch_platform_quotes
+
+                batch_targets = sorted(held_items) if "held_items" in dir() else []
+                for extra_id in list(CORE_LIQUID_ITEMS)[:30]:
+                    if extra_id not in batch_targets:
+                        batch_targets.append(extra_id)
+                if batch_targets:
+                    fetch_batch_platform_quotes(batch_targets[:50], refresh=True)
+            except Exception:
+                pass
+
+            # 更新统一训练数据留存清单 manifest
+            try:
+                from .training_manifest import build_training_data_inventory
+
+                build_training_data_inventory(save_manifest=True)
+            except Exception:
+                pass
+
             # 每 30 分钟自动对在仓/关注/基准标的重新预测并追加保留历史预测曲线档案
             reforecast_meta: dict[str, Any] = {}
             try:

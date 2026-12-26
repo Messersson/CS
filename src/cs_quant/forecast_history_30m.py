@@ -21,6 +21,7 @@ from .security import STATE_LOCK
 
 HISTORY_30M_FILE = DATA_DIR / "forecast_30m_history.jsonl"
 WATCHED_ITEMS_FILE = DATA_DIR / "watched_items.json"
+DEFAULT_30M_RETENTION_DAYS = 30
 
 DEFAULT_BENCHMARK_WATCH: tuple[str, ...] = (
     "AK-47 | Redline (Field-Tested)",
@@ -267,7 +268,7 @@ def run_30m_system_reforecast(
         except Exception:
             skipped += 1
 
-    prune_stats = prune_30m_history(retention_days=14, path=path)
+    prune_stats = prune_30m_history(retention_days=DEFAULT_30M_RETENTION_DAYS, path=path)
     return {
         "slot_30m": slot_30m_key(now),
         "recorded": recorded,
@@ -275,4 +276,21 @@ def run_30m_system_reforecast(
         "total_targets": len(ordered),
         "archive_kept": prune_stats["kept"],
         "archive_pruned": prune_stats["pruned"],
+    }
+
+
+def get_30m_history_summary(*, path: Path = HISTORY_30M_FILE) -> dict[str, Any]:
+    """返回 30 分钟重预测历史轨迹的统计摘要（无虚构数据）。"""
+    rows = _load_all_rows(path)
+    items = {str(r.get("item_id")) for r in rows if r.get("item_id")}
+    slots = {str(r.get("slot_30m")) for r in rows if r.get("slot_30m")}
+    dates = sorted({str(r.get("recorded_at") or "")[:10] for r in rows if len(str(r.get("recorded_at") or "")) >= 10})
+    return {
+        "total_curves": len(rows),
+        "unique_items": len(items),
+        "slot_count": len(slots),
+        "date_min": dates[0] if dates else "",
+        "date_max": dates[-1] if dates else "",
+        "size_kb": round(path.stat().st_size / 1024.0, 1) if path.exists() else 0.0,
+        "retention_days": DEFAULT_30M_RETENTION_DAYS,
     }
