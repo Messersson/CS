@@ -1207,6 +1207,7 @@ function renderLlmActiveBar() {
   const label = byId("llmActiveLabel");
   const pills = byId("llmProfilePills");
   const act = _llmConfigState.active;
+  const list = _llmConfigState.profiles || [];
   if (label) {
     if (act) {
       label.innerHTML = `当前启用：<b>${escapeHtml(act.label)}</b> · <span class="mono">${escapeHtml(act.model || "未选模型")}</span> <small style="color:var(--muted)">(${escapeHtml(act.api_key_masked)})</small>`;
@@ -1216,10 +1217,47 @@ function renderLlmActiveBar() {
       label.textContent = "未配置 AI 服务商，点击右上角「配置 AI 模型」接入";
     }
   }
+  document.querySelectorAll("[data-sync-llm-profile]").forEach((sel) => {
+    const opts = [];
+    if (!list.length) {
+      opts.push(
+        _llmConfigState.env_openai_configured
+          ? '<option value="__env__">环境变量 OPENAI_API_KEY</option>'
+          : '<option value="">未配置 AI 模型</option>'
+      );
+    } else {
+      list.forEach((p) => {
+        const text = p.model ? `${p.label} · ${p.model}` : p.label;
+        opts.push(`<option value="${escapeHtml(p.id)}"${p.is_active ? " selected" : ""}>${escapeHtml(text)}</option>`);
+      });
+    }
+    opts.push('<option value="__config__">＋ 配置 / 管理模型...</option>');
+    sel.innerHTML = opts.join("");
+    if (sel.dataset.llmBound !== "1") {
+      sel.dataset.llmBound = "1";
+      sel.addEventListener("change", async (e) => {
+        const val = e.target.value;
+        if (val === "__config__") {
+          renderLlmActiveBar();
+          openLlmConfigModal();
+          return;
+        }
+        if (!val || val === "__env__") return;
+        const { ok, data } = await postJson("/api/llm/profiles/activate", { profile_id: val });
+        if (ok) {
+          _llmConfigState = data;
+          renderLlmActiveBar();
+          renderLlmModalGrid();
+          setStatus(`已切换 AI 模型：${data.active?.label || ""} ${data.active?.model || ""}`.trim());
+        } else {
+          renderLlmActiveBar();
+        }
+      });
+    }
+  });
   if (!pills) return;
-  const list = _llmConfigState.profiles || [];
   pills.innerHTML = list.map((p) => (
-    `<button type="button" class="pill ${p.is_active ? "pill-live" : ""}" data-llm-switch="${escapeHtml(p.id)}" title="${escapeHtml(p.base_url)} · ${escapeHtml(p.model)}">${escapeHtml(p.label)}</button>`
+    `<button type="button" class="pill ${p.is_active ? "pill-live" : ""}" data-llm-switch="${escapeHtml(p.id)}" title="${escapeHtml(p.base_url)} · ${escapeHtml(p.model)}">${escapeHtml(p.label)}${p.model ? ` · ${escapeHtml(p.model)}` : ""}</button>`
   )).join("");
   pills.querySelectorAll("[data-llm-switch]").forEach((btn) => {
     btn.addEventListener("click", async () => {
