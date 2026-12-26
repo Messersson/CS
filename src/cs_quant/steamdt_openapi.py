@@ -15,7 +15,7 @@ from urllib.request import Request, urlopen
 
 from .config import DATA_DIR
 from .data import MarketRecord, split_item_id
-from .secret_store import read_steamdt_api_key_internal
+from .secret_store import read_steamdt_api_key_internal, read_steamdt_api_keys_internal
 
 
 OPENAPI_BASE_URL = "https://open.steamdt.com"
@@ -75,50 +75,61 @@ def _extract_data(payload: Any) -> Any:
 
 
 def _request_json(path: str, *, method: str = "GET", payload: dict[str, Any] | None = None) -> Any:
-    api_key = steamdt_api_key()
-    if not api_key:
+    keys = read_steamdt_api_keys_internal()
+    if not keys:
         raise SteamDTOpenAPIError("Missing STEAMDT_API_KEY")
 
-    body = None
-    headers = {
-        "Accept": "application/json",
-        "Authorization": f"Bearer {api_key}",
-        "User-Agent": "cs-skin-quant/0.1",
-    }
-    if payload is not None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     last_exc: Exception | None = None
-    for attempt in range(3):
-        request = Request(
-            f"{_openapi_base_url()}{path}",
-            data=body,
-            method=method,
-            headers={**headers, "Connection": "close"},
-        )
-        try:
-            with urlopen(request, timeout=25) as response:
-                text = response.read().decode("utf-8", errors="replace")
-            last_exc = None
-            break
-        except HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:400]
-            last_exc = SteamDTOpenAPIError(f"SteamDT OpenAPI HTTP {exc.code}: {detail}")
-            if exc.code in {401, 403, 404}:
-                raise last_exc from exc
-        except (URLError, IncompleteRead, TimeoutError, OSError) as exc:
-            last_exc = SteamDTOpenAPIError(f"SteamDT OpenAPI request failed: {exc}")
-        if attempt < 2:
-            time.sleep(0.5 * (attempt + 1))
 
-    if last_exc is not None:
+    # 仅在主密钥鉴权失效（HTTP 401/403）时自动切换至备用密钥；不对 429 限流进行轮询绕过
+    for key_idx, (_slot, api_key) in enumerate(keys):
+        headers = {
+            "Accept": "application/json",
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "cs-skin-quant/0.1",
+        }
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+
+        auth_failed = False
+        text = ""
+        for attempt in range(3):
+            request = Request(
+                f"{_openapi_base_url()}{path}",
+                data=body,
+                method=method,
+                headers={**headers, "Connection": "close"},
+            )
+            try:
+                with urlopen(request, timeout=25) as response:
+                    text = response.read().decode("utf-8", errors="replace")
+                last_exc = None
+                break
+            except HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")[:400]
+                last_exc = SteamDTOpenAPIError(f"SteamDT OpenAPI HTTP {exc.code}: {detail}")
+                if exc.code in {401, 403}:
+                    auth_failed = True
+                    break
+                if exc.code == 404:
+                    raise last_exc from exc
+            except (URLError, IncompleteRead, TimeoutError, OSError) as exc:
+                last_exc = SteamDTOpenAPIError(f"SteamDT OpenAPI request failed: {exc}")
+            if attempt < 2:
+                time.sleep(0.5 * (attempt + 1))
+
+        if last_exc is None:
+            try:
+                return _extract_data(json.loads(text))
+            except json.JSONDecodeError as exc:
+                raise SteamDTOpenAPIError("SteamDT OpenAPI returned invalid JSON") from exc
+
+        if auth_failed and key_idx + 1 < len(keys):
+            continue
         raise last_exc
 
-    try:
-        return _extract_data(json.loads(text))
-    except json.JSONDecodeError as exc:
-        raise SteamDTOpenAPIError("SteamDT OpenAPI returned invalid JSON") from exc
+    raise last_exc or SteamDTOpenAPIError("SteamDT OpenAPI request failed")
 
 
 def _cache_is_fresh(path: Path, ttl_seconds: int) -> bool:

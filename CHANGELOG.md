@@ -9,6 +9,16 @@
 
 ---
 
+## [1.12.0] - 2026-12-26
+
+### 新增（Added）
+- **SteamDT 加密保险箱升级为「主 + 备」双密钥容灾切换（均 `AES-256-GCM` 加密、只写不读）**：
+  - `secret_store.py` 新增 `backup` 槽位（独立密文文件 `data/steamdt_api_key_backup.enc`，已被 `.gitignore` 忽略），同时支持环境变量 `STEAMDT_BACKUP_API_KEY`；
+  - `steamdt_openapi._request_json()` 仅在主密钥鉴权失效（HTTP `401/403`）时自动切换至备用密钥容灾（不对 HTTP `429` 限流做轮询绕过）；
+  - 前端 `SteamDT 密钥` 弹窗同步展示主/备密钥状态、掩码与 SHA-256 指纹，新增写入槽位选择与独立清除按钮，顶部状态胶囊在备密钥就绪时显示 `+备`。
+
+---
+
 ## [1.11.0] - 2026-12-26
 
 ### 新增与优化（Added / Improved）

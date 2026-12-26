@@ -3744,17 +3744,20 @@ function setSteamdtNotice(msg, ok = true) {
 }
 
 function renderSteamdtKeyStatus(st) {
+  const bk = st?.backup || null;
   const pill = byId("steamdtKeyOpenBtn");
   if (pill) {
     pill.classList.remove("is-encrypted", "is-legacy", "is-missing");
-    if (!st || !st.configured) {
+    if (!st || (!st.configured && !bk?.configured)) {
       pill.textContent = "SteamDT 密钥 · 未配置";
       pill.classList.add("is-missing");
     } else if (st.encrypted) {
-      pill.textContent = st.source === "env" ? "SteamDT 密钥 · ENV" : "SteamDT 密钥 · 已加密";
+      const bkTag = bk?.configured ? "+备" : "";
+      pill.textContent = st.source === "env" ? `SteamDT 密钥 · ENV${bkTag}` : `SteamDT 密钥 · 已加密${bkTag}`;
       pill.classList.add("is-encrypted");
     } else {
-      pill.textContent = "SteamDT 密钥 · 待加密";
+      const bkTag = bk?.configured ? "+备" : "";
+      pill.textContent = `SteamDT 密钥 · 待加密${bkTag}`;
       pill.classList.add("is-legacy");
     }
   }
@@ -3762,11 +3765,17 @@ function renderSteamdtKeyStatus(st) {
   if (byId("steamdtKeyCipherText")) byId("steamdtKeyCipherText").textContent = st?.cipher || "--";
   if (byId("steamdtKeyMaskedText")) byId("steamdtKeyMaskedText").textContent = st?.masked || "（未保存）";
   if (byId("steamdtKeyFpText")) byId("steamdtKeyFpText").textContent = st?.fingerprint || "--";
+  if (byId("steamdtBackupStateText")) byId("steamdtBackupStateText").textContent = bk?.source_label || "未配置备用密钥";
+  if (byId("steamdtBackupMaskedText")) byId("steamdtBackupMaskedText").textContent = bk?.masked || "（未保存）";
+  if (byId("steamdtBackupFpText")) byId("steamdtBackupFpText").textContent = bk?.fingerprint || "--";
   if (byId("steamdtLegacyWarn")) {
     byId("steamdtLegacyWarn").style.display = st?.source === "legacy_file" ? "block" : "none";
   }
   if (byId("steamdtKeyClearBtn")) {
     byId("steamdtKeyClearBtn").disabled = !st?.configured || st?.source === "env";
+  }
+  if (byId("steamdtBackupClearBtn")) {
+    byId("steamdtBackupClearBtn").disabled = !bk?.configured || bk?.source === "env";
   }
 }
 
@@ -3798,14 +3807,17 @@ function initSteamdtKeyModal() {
   });
   byId("steamdtKeySaveBtn")?.addEventListener("click", async () => {
     const input = byId("steamdtKeyInput");
+    const slot = byId("steamdtKeySlotSelect")?.value || "primary";
     const rawKey = (input?.value || "").trim();
     if (!rawKey) return setSteamdtNotice("请先粘贴 SteamDT OpenAPI 密钥", false);
-    const { ok, data } = await postJson("/api/steamdt/config", { api_key: rawKey });
+    const { ok, data } = await postJson("/api/steamdt/config", { api_key: rawKey, slot });
     if (input) input.value = ""; // 立即清空输入框，不留在 DOM 内存中
     if (ok && data?.steamdt) {
       renderSteamdtKeyStatus(data.steamdt);
-      setSteamdtNotice(`已使用 ${data.steamdt.cipher} 加密保存（不可还原查看），指纹 ${data.steamdt.fingerprint}。`, true);
-      setStatus("SteamDT 密钥已加密保存");
+      const label = slot === "backup" ? "备用密钥" : "主密钥";
+      const fp = slot === "backup" ? (data.steamdt.backup?.fingerprint || "--") : data.steamdt.fingerprint;
+      setSteamdtNotice(`${label}已使用 AES-256-GCM 加密保存（不可还原查看），指纹 ${fp}。`, true);
+      setStatus(`SteamDT ${label}已加密保存`);
     } else {
       setSteamdtNotice(`保存失败：${data?.error || "未知错误"}`, false);
     }
@@ -3830,12 +3842,23 @@ function initSteamdtKeyModal() {
     }
   });
   byId("steamdtKeyClearBtn")?.addEventListener("click", async () => {
-    if (!confirm("确认清除本地保存的 SteamDT 密钥？清除后实时行情同步将暂停。")) return;
-    const { ok, data } = await postJson("/api/steamdt/config/delete", {});
+    if (!confirm("确认清除本地保存的主密钥？若已配置备用密钥，主密钥缺失时仍会自动回退备用。")) return;
+    const { ok, data } = await postJson("/api/steamdt/config/delete", { slot: "primary" });
     if (ok && data?.steamdt) {
       renderSteamdtKeyStatus(data.steamdt);
-      setSteamdtNotice("已覆写并清除本地密钥文件。", true);
-      setStatus("SteamDT 密钥已清除");
+      setSteamdtNotice("已覆写并清除本地主密钥文件。", true);
+      setStatus("SteamDT 主密钥已清除");
+    } else {
+      setSteamdtNotice(`清除失败：${data?.error || "未知错误"}`, false);
+    }
+  });
+  byId("steamdtBackupClearBtn")?.addEventListener("click", async () => {
+    if (!confirm("确认清除本地保存的备用密钥？")) return;
+    const { ok, data } = await postJson("/api/steamdt/config/delete", { slot: "backup" });
+    if (ok && data?.steamdt) {
+      renderSteamdtKeyStatus(data.steamdt);
+      setSteamdtNotice("已覆写并清除本地备用密钥文件。", true);
+      setStatus("SteamDT 备用密钥已清除");
     } else {
       setSteamdtNotice(`清除失败：${data?.error || "未知错误"}`, false);
     }

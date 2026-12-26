@@ -81,3 +81,44 @@ def test_secret_store_rejects_invalid_keys(tmp_path: Path) -> None:
         save_steamdt_api_key("short", enc_file=enc, master_key_file=mk, legacy_file=leg)
     with pytest.raises(ValueError, match="空格"):
         save_steamdt_api_key("has space inside key", enc_file=enc, master_key_file=mk, legacy_file=leg)
+
+
+def test_secret_store_primary_and_backup_failover(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from cs_quant.secret_store import read_steamdt_api_keys_internal, read_steamdt_backup_key_internal
+
+    monkeypatch.delenv("STEAMDT_API_KEY", raising=False)
+    monkeypatch.delenv("STEAMDT_OPENAPI_KEY", raising=False)
+    monkeypatch.delenv("STEAMDT_BACKUP_API_KEY", raising=False)
+    monkeypatch.delenv("STEAMDT_API_KEY_BACKUP", raising=False)
+    monkeypatch.delenv("STEAMDT_MASTER_KEY", raising=False)
+
+    enc = tmp_path / "primary.enc"
+    bk_enc = tmp_path / "backup.enc"
+    mk = tmp_path / ".master.key"
+    leg = tmp_path / "legacy.txt"
+    k1 = "primary_secret_111122223333"
+    k2 = "backup_secret_444455556666"
+
+    save_steamdt_api_key(k1, slot="primary", enc_file=enc, backup_enc_file=bk_enc, master_key_file=mk, legacy_file=leg)
+    st = save_steamdt_api_key(k2, slot="backup", enc_file=enc, backup_enc_file=bk_enc, master_key_file=mk, legacy_file=leg)
+
+    assert st["configured"] is True
+    assert st["backup"]["configured"] is True
+    assert st["backup"]["encrypted"] is True
+    assert st["backup"]["viewable"] is False
+    assert st["backup"]["masked"].endswith("6666")
+    assert k1 not in str(st)
+    assert k2 not in str(st)
+    assert k2 not in bk_enc.read_text(encoding="utf-8")
+
+    assert read_steamdt_backup_key_internal(backup_enc_file=bk_enc, master_key_file=mk) == k2
+    assert read_steamdt_api_keys_internal(enc_file=enc, backup_enc_file=bk_enc, master_key_file=mk, legacy_file=leg) == [
+        ("primary", k1),
+        ("backup", k2),
+    ]
+
+    # Clear backup leaves primary intact
+    st2 = clear_steamdt_api_key(slot="backup", enc_file=enc, backup_enc_file=bk_enc, master_key_file=mk, legacy_file=leg)
+    assert st2["configured"] is True
+    assert st2["backup"]["configured"] is False
+    assert not bk_enc.exists()

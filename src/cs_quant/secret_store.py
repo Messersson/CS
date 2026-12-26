@@ -21,6 +21,7 @@ from typing import Any
 from .config import DATA_DIR
 
 STEAMDT_ENC_FILE = DATA_DIR / "steamdt_api_key.enc"
+STEAMDT_BACKUP_ENC_FILE = DATA_DIR / "steamdt_api_key_backup.enc"
 STEAMDT_MASTER_KEY_FILE = DATA_DIR / ".steamdt_master.key"
 STEAMDT_LEGACY_KEY_FILE = DATA_DIR / "steamdt_api_key.txt"
 
@@ -162,28 +163,36 @@ def _shred_file(path: Path) -> None:
         pass
 
 
+def _read_encrypted_file(enc_file: Path, master_key_file: Path) -> str | None:
+    if not enc_file.exists():
+        return None
+    try:
+        payload = json.loads(enc_file.read_text(encoding="utf-8"))
+        token = str(payload.get("ciphertext") or "")
+        m_key, _ = _load_or_create_master_key(create=False, master_key_file=master_key_file)
+        if m_key and token:
+            plain = _decrypt(token, m_key)
+            if plain and plain.strip():
+                return plain.strip().lstrip("\ufeff")
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        pass
+    return None
+
+
 def read_steamdt_api_key_internal(
     *,
     enc_file: Path = STEAMDT_ENC_FILE,
     master_key_file: Path = STEAMDT_MASTER_KEY_FILE,
     legacy_file: Path = STEAMDT_LEGACY_KEY_FILE,
 ) -> str | None:
-    """仅供后端请求 SteamDT OpenAPI 时内部读取，严禁透传至前端或任何接口响应。"""
+    """仅供后端请求 SteamDT OpenAPI 时内部读取主密钥，严禁透传至前端或任何接口响应。"""
     env_key = os.environ.get("STEAMDT_API_KEY") or os.environ.get("STEAMDT_OPENAPI_KEY")
     if env_key and env_key.strip():
         return env_key.strip().lstrip("\ufeff")
 
-    if enc_file.exists():
-        try:
-            payload = json.loads(enc_file.read_text(encoding="utf-8"))
-            token = str(payload.get("ciphertext") or "")
-            m_key, _ = _load_or_create_master_key(create=False, master_key_file=master_key_file)
-            if m_key and token:
-                plain = _decrypt(token, m_key)
-                if plain and plain.strip():
-                    return plain.strip().lstrip("\ufeff")
-        except (OSError, json.JSONDecodeError, TypeError, ValueError):
-            pass
+    dec = _read_encrypted_file(enc_file, master_key_file)
+    if dec:
+        return dec
 
     if legacy_file.exists():
         try:
@@ -194,13 +203,104 @@ def read_steamdt_api_key_internal(
     return None
 
 
+def read_steamdt_backup_key_internal(
+    *,
+    backup_enc_file: Path = STEAMDT_BACKUP_ENC_FILE,
+    master_key_file: Path = STEAMDT_MASTER_KEY_FILE,
+) -> str | None:
+    """仅供后端主密钥鉴权失效时容灾切换读取备用密钥，严禁透传至前端。"""
+    env_bk = os.environ.get("STEAMDT_BACKUP_API_KEY") or os.environ.get("STEAMDT_API_KEY_BACKUP")
+    if env_bk and env_bk.strip():
+        return env_bk.strip().lstrip("\ufeff")
+    return _read_encrypted_file(backup_enc_file, master_key_file)
+
+
+def read_steamdt_api_keys_internal(
+    *,
+    enc_file: Path = STEAMDT_ENC_FILE,
+    backup_enc_file: Path = STEAMDT_BACKUP_ENC_FILE,
+    master_key_file: Path = STEAMDT_MASTER_KEY_FILE,
+    legacy_file: Path = STEAMDT_LEGACY_KEY_FILE,
+) -> list[tuple[str, str]]:
+    """按优先级返回 ``[("primary", key1), ("backup", key2)]``（自动去重，仅后端内部使用）。"""
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    p = read_steamdt_api_key_internal(
+        enc_file=enc_file,
+        master_key_file=master_key_file,
+        legacy_file=legacy_file,
+    )
+    if p and p not in seen:
+        out.append(("primary", p))
+        seen.add(p)
+    b = read_steamdt_backup_key_internal(
+        backup_enc_file=backup_enc_file,
+        master_key_file=master_key_file,
+    )
+    if b and b not in seen:
+        out.append(("backup", b))
+        seen.add(b)
+    return out
+
+
+def _single_backup_status(
+    *,
+    backup_enc_file: Path = STEAMDT_BACKUP_ENC_FILE,
+    master_key_file: Path = STEAMDT_MASTER_KEY_FILE,
+) -> dict[str, Any]:
+    default_cipher = "AES-256-GCM" if _HAS_AESGCM else "HMAC-SHA256-CTR"
+    env_bk = os.environ.get("STEAMDT_BACKUP_API_KEY") or os.environ.get("STEAMDT_API_KEY_BACKUP")
+    if env_bk and env_bk.strip():
+        ek = env_bk.strip().lstrip("\ufeff")
+        return {
+            "configured": True,
+            "source": "env",
+            "source_label": "环境变量 STEAMDT_BACKUP_API_KEY",
+            "encrypted": True,
+            "cipher": "ENV_INJECTED",
+            "masked": _mask_secret(ek),
+            "fingerprint": _fingerprint(ek),
+            "updated_at": None,
+            "viewable": False,
+        }
+    if backup_enc_file.exists():
+        try:
+            payload = json.loads(backup_enc_file.read_text(encoding="utf-8"))
+            usable = bool(_read_encrypted_file(backup_enc_file, master_key_file))
+            return {
+                "configured": usable,
+                "source": "encrypted_file" if usable else "encrypted_unreadable",
+                "source_label": "已加密（仅主密钥失效时自动切换）" if usable else "密文存在但主密钥不匹配",
+                "encrypted": True,
+                "cipher": str(payload.get("cipher") or default_cipher),
+                "masked": str(payload.get("masked") or "••••"),
+                "fingerprint": str(payload.get("fingerprint") or ""),
+                "updated_at": payload.get("updated_at"),
+                "viewable": False,
+            }
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            pass
+    return {
+        "configured": False,
+        "source": "none",
+        "source_label": "未配置备用密钥",
+        "encrypted": False,
+        "cipher": default_cipher,
+        "masked": "",
+        "fingerprint": "",
+        "updated_at": None,
+        "viewable": False,
+    }
+
+
 def get_steamdt_key_status(
     *,
     enc_file: Path = STEAMDT_ENC_FILE,
+    backup_enc_file: Path = STEAMDT_BACKUP_ENC_FILE,
     master_key_file: Path = STEAMDT_MASTER_KEY_FILE,
     legacy_file: Path = STEAMDT_LEGACY_KEY_FILE,
 ) -> dict[str, Any]:
-    """返回不含明文的密钥状态摘要（只返回掩码与指纹）。"""
+    """返回不含明文的主/备密钥状态摘要（只返回掩码与指纹）。"""
     env_key = os.environ.get("STEAMDT_API_KEY") or os.environ.get("STEAMDT_OPENAPI_KEY")
     legacy_exists = False
     legacy_masked = None
@@ -217,6 +317,10 @@ def get_steamdt_key_status(
 
     _, mk_source = _load_or_create_master_key(create=False, master_key_file=master_key_file)
     default_cipher = "AES-256-GCM" if _HAS_AESGCM else "HMAC-SHA256-CTR"
+    backup_status = _single_backup_status(
+        backup_enc_file=backup_enc_file,
+        master_key_file=master_key_file,
+    )
 
     if env_key and env_key.strip():
         ek = env_key.strip().lstrip("\ufeff")
@@ -232,6 +336,7 @@ def get_steamdt_key_status(
             "legacy_plaintext_exists": legacy_exists,
             "master_key_source": mk_source,
             "viewable": False,
+            "backup": backup_status,
         }
 
     if enc_file.exists():
@@ -256,6 +361,7 @@ def get_steamdt_key_status(
                 "legacy_plaintext_exists": legacy_exists,
                 "master_key_source": mk_source,
                 "viewable": False,
+                "backup": backup_status,
             }
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
             pass
@@ -273,6 +379,7 @@ def get_steamdt_key_status(
             "legacy_plaintext_exists": True,
             "master_key_source": mk_source,
             "viewable": False,
+            "backup": backup_status,
         }
 
     return {
@@ -287,46 +394,56 @@ def get_steamdt_key_status(
         "legacy_plaintext_exists": False,
         "master_key_source": mk_source,
         "viewable": False,
+        "backup": backup_status,
     }
 
 
 def save_steamdt_api_key(
     api_key: str,
     *,
+    slot: str = "primary",
     remove_legacy: bool = True,
     enc_file: Path = STEAMDT_ENC_FILE,
+    backup_enc_file: Path = STEAMDT_BACKUP_ENC_FILE,
     master_key_file: Path = STEAMDT_MASTER_KEY_FILE,
     legacy_file: Path = STEAMDT_LEGACY_KEY_FILE,
 ) -> dict[str, Any]:
-    """将用户提交的 SteamDT 密钥加密落盘（并可选销毁旧版明文文件）。"""
+    """将用户提交的 SteamDT 密钥加密落盘（``slot="primary"`` 或 ``"backup"``）。"""
     clean = str(api_key or "").strip().lstrip("\ufeff")
     if len(clean) < 8:
         raise ValueError("密钥格式无效：长度至少 8 个字符")
     if any(ch.isspace() for ch in clean):
         raise ValueError("密钥不能包含空格或换行符")
 
+    slot_norm = str(slot or "primary").strip().lower()
+    if slot_norm not in {"primary", "backup"}:
+        raise ValueError("slot 仅支持 primary 或 backup")
+
     master_key, _ = _load_or_create_master_key(create=True, master_key_file=master_key_file)
     assert master_key is not None
     token, cipher_name = _encrypt(clean, master_key)
     payload = {
         "version": 2 if cipher_name == "AES-256-GCM" else 1,
+        "slot": slot_norm,
         "cipher": cipher_name,
         "ciphertext": token,
         "masked": _mask_secret(clean),
         "fingerprint": _fingerprint(clean),
         "updated_at": _now_iso(),
     }
-    enc_file.parent.mkdir(parents=True, exist_ok=True)
-    tmp = enc_file.with_suffix(".tmp")
+    target_file = backup_enc_file if slot_norm == "backup" else enc_file
+    target_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target_file.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(enc_file)
-    _chmod_private(enc_file)
+    tmp.replace(target_file)
+    _chmod_private(target_file)
 
-    if remove_legacy and legacy_file.exists():
+    if slot_norm == "primary" and remove_legacy and legacy_file.exists():
         _shred_file(legacy_file)
 
     return get_steamdt_key_status(
         enc_file=enc_file,
+        backup_enc_file=backup_enc_file,
         master_key_file=master_key_file,
         legacy_file=legacy_file,
     )
@@ -335,10 +452,11 @@ def save_steamdt_api_key(
 def migrate_legacy_steamdt_key(
     *,
     enc_file: Path = STEAMDT_ENC_FILE,
+    backup_enc_file: Path = STEAMDT_BACKUP_ENC_FILE,
     master_key_file: Path = STEAMDT_MASTER_KEY_FILE,
     legacy_file: Path = STEAMDT_LEGACY_KEY_FILE,
 ) -> dict[str, Any]:
-    """将旧版明文 ``data/steamdt_api_key.txt`` 一键迁移为加密存储并覆写销毁明文。"""
+    """将旧版明文 ``data/steamdt_api_key.txt`` 一键迁移为加密主密钥并覆写销毁明文。"""
     if not legacy_file.exists():
         raise ValueError("未检测到旧版明文文件 data/steamdt_api_key.txt")
     raw = legacy_file.read_text(encoding="utf-8-sig").strip().lstrip("\ufeff")
@@ -346,8 +464,10 @@ def migrate_legacy_steamdt_key(
         raise ValueError("旧版明文文件为空")
     return save_steamdt_api_key(
         raw,
+        slot="primary",
         remove_legacy=True,
         enc_file=enc_file,
+        backup_enc_file=backup_enc_file,
         master_key_file=master_key_file,
         legacy_file=legacy_file,
     )
@@ -355,15 +475,22 @@ def migrate_legacy_steamdt_key(
 
 def clear_steamdt_api_key(
     *,
+    slot: str = "primary",
     enc_file: Path = STEAMDT_ENC_FILE,
+    backup_enc_file: Path = STEAMDT_BACKUP_ENC_FILE,
     master_key_file: Path = STEAMDT_MASTER_KEY_FILE,
     legacy_file: Path = STEAMDT_LEGACY_KEY_FILE,
 ) -> dict[str, Any]:
-    """覆写并清除本地加密密钥与旧版明文文件。"""
-    _shred_file(enc_file)
-    _shred_file(legacy_file)
+    """覆写并清除本地加密密钥（支持 ``primary`` / ``backup`` / ``all``）。"""
+    slot_norm = str(slot or "primary").strip().lower()
+    if slot_norm in {"primary", "all"}:
+        _shred_file(enc_file)
+        _shred_file(legacy_file)
+    if slot_norm in {"backup", "all"}:
+        _shred_file(backup_enc_file)
     return get_steamdt_key_status(
         enc_file=enc_file,
+        backup_enc_file=backup_enc_file,
         master_key_file=master_key_file,
         legacy_file=legacy_file,
     )

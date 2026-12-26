@@ -349,13 +349,15 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(res, status=200 if res.get("ok") else 400)
             elif parsed.path == "/api/steamdt/config":
                 raw_key = str(body.get("api_key") or "")
-                status = save_steamdt_api_key(raw_key, remove_legacy=True)
+                slot = str(body.get("slot") or "primary").strip().lower()
+                status = save_steamdt_api_key(raw_key, slot=slot, remove_legacy=(slot == "primary"))
                 self._send_json({"ok": True, "steamdt": status})
             elif parsed.path == "/api/steamdt/config/migrate":
                 status = migrate_legacy_steamdt_key()
                 self._send_json({"ok": True, "steamdt": status})
             elif parsed.path == "/api/steamdt/config/delete":
-                status = clear_steamdt_api_key()
+                slot = str(body.get("slot") or "primary").strip().lower()
+                status = clear_steamdt_api_key(slot=slot)
                 self._send_json({"ok": True, "steamdt": status})
             elif parsed.path == "/api/market/platform-compare/batch":
                 items_in = body.get("items") or []
