@@ -9,6 +9,13 @@
 
 ---
 
+## [1.17.1] - 2026-12-26
+
+### 修复（Fixed）
+- 修复 `真实账户` 净值曲线 `drawRealDeskEquityChart()` 调用主题色辅助函数 `getThemeColors()` 的引用问题及中等宽度视口下 `C5GAME` 余额卡片按钮自适应换行。
+
+---
+
 ## [1.17.0] - 2026-12-26
 
 ### 深度升级（Institutional Real Desk Upgrade）

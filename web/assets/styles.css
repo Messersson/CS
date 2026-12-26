@@ -2302,7 +2302,7 @@ tbody tr:hover td {
   gap: 10px;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1160px) {
   .rd-balance-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -2315,25 +2315,28 @@ tbody tr:hover td {
   padding: 10px 12px;
   display: grid;
   gap: 8px;
+  min-width: 0;
 }
 
 .rd-plat-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-wrap: wrap;
   font-size: 12.5px;
 }
 
 .rd-plat-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .rd-plat-row .ctrl-input {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 120px;
+  min-width: 110px;
 }
 
 @media (max-width: 1120px) {

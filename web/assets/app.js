@@ -3785,8 +3785,9 @@ function drawRealDeskEquityChart(desk) {
   ctx.clearRect(0, 0, w, h);
 
   const pts = desk?.equity_curve || [];
-  const muted = getCssVar("--muted") || "#8b95a7";
-  const lineCol = getCssVar("--line") || "rgba(148,163,184,0.18)";
+  const theme = getThemeColors();
+  const muted = theme.axis || "#8b95a7";
+  const lineCol = theme.grid || "rgba(148,163,184,0.18)";
   if (!pts.length) {
     ctx.fillStyle = muted;
     ctx.font = "12px sans-serif";
