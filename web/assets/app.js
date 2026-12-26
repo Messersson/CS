@@ -2899,7 +2899,9 @@ async function loadAutopilotJournal() {
             ? "真实账户实盘"
             : r.account_mode === "live_autopilot"
               ? "AI托管实盘"
-              : "真实演练";
+              : r.account_mode === "real_desk_manual"
+                ? "真实账户(旧)"
+                : "真实演练";
           const analysis = r.buy_analysis || r.entry_analysis || {};
           const reasonTxt = isBuy
             ? (r.buy_reason || analysis.driver || "--")
@@ -2913,7 +2915,7 @@ async function loadAutopilotJournal() {
             <td><span class="card-sub">${modeLabel}</span></td>
             <td class="mono">${escapeHtml(r.signal_date || "")} → ${escapeHtml(r.exec_date || "")}</td>
             <td><span class="clickable-item" data-ap-item="${escapeHtml(r.item_id)}" title="${escapeHtml(r.item_id)}">${escapeHtml(itemName(r.item_id))}</span></td>
-            <td class="is-num">${money(r.raw_market_price)}</td>
+            <td class="is-num">${money(r.raw_market_price ?? r.price)}</td>
             <td class="is-num">${r.qty}</td>
             <td class="is-num">${r.p_up != null ? percent(r.p_up, 1) : "--"}</td>
             <td style="max-width:260px;white-space:normal">${escapeHtml(reasonTxt)}</td>
