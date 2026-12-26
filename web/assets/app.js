@@ -1263,7 +1263,17 @@ async function runForecast() {
   const t0 = performance.now();
   try {
     const params = new URLSearchParams({ item, horizon, platform, live, models });
-    const resp = await fetch(`/api/forecast?${params.toString()}`, { signal: controller.signal });
+    const url = `/api/forecast?${params.toString()}`;
+    let resp;
+    try {
+      resp = await fetch(url, { signal: controller.signal });
+    } catch (firstErr) {
+      if (firstErr?.name === "AbortError" || seq !== state.forecastSeq) throw firstErr;
+      // 瞬时网络抖动或服务刚重启时自动重试一次
+      await new Promise((r) => setTimeout(r, 800));
+      if (seq !== state.forecastSeq) return;
+      resp = await fetch(url, { signal: controller.signal });
+    }
     const payload = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(payload?.error || `HTTP ${resp.status}`);
     if (seq !== state.forecastSeq) return;
@@ -1277,7 +1287,11 @@ async function runForecast() {
     if (chartTitle && String(chartTitle.textContent || "").includes("正在加载分析")) {
       chartTitle.textContent = `${itemName(item)} · 加载失败`;
     }
-    renderBanner("warningBox", "加载失败", err.message || String(err));
+    const rawMsg = err?.message || String(err);
+    const friendly = /failed to fetch|networkerror/i.test(rawMsg)
+      ? "连接超时或服务正在重启，请稍候点击「运行分析」重试"
+      : rawMsg;
+    renderBanner("warningBox", "加载失败", friendly);
   } finally {
     if (seq === state.forecastSeq && btn) btn.disabled = false;
   }
@@ -4000,9 +4014,13 @@ async function loadMarketOverview(refresh = false) {
 async function loadPlatformCompare(itemId, expectedReturn = 0, refresh = false) {
   const body = byId("platCmpBody");
   if (!body || !itemId) return;
+  const subEl = byId("platCmpSub");
+  if (subEl) subEl.textContent = `${itemName(itemId)} · 正在获取跨平台报价...`;
   try {
     const q = new URLSearchParams({ item: itemId, exp_ret: String(expectedReturn || 0), refresh: refresh ? "1" : "0" });
     const res = await fetchJson(`/api/market/platform-compare?${q.toString()}`);
+    const currentSel = byId("itemSelect")?.value || "";
+    if (currentSel && currentSel !== itemId) return;
     const cmp = res?.compare;
     if (!cmp || !cmp.available) {
       if (byId("platCmpBestBuy")) byId("platCmpBestBuy").textContent = "--";

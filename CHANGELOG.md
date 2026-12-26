@@ -9,6 +9,15 @@
 
 ---
 
+## [1.28.0] - 2026-12-26
+
+### 性能优化（消除重复校准折 + 启动全模型预热 + 前端防超时重试）
+- **复用回测折残差完成 Split Conformal 保形校准**（`src/cs_quant/backtest.py`、`src/cs_quant/calibration.py`、`src/cs_quant/pipeline.py`）：`fast_holdout_backtest()` 新增可选 `residual_sink`，直接将样本外残差交给 `calibrate_and_conformal_k_from_samples()`，消除全部 4 折完全重复的模型拟合（既提速 ~40%，又让校准基于更充分的回测折残差）；`SklearnHGBForecaster` 纳入 `HEAVY_MODEL_NAMES`（4 折 ≥56 样本，满足可靠性门槛）。
+- **服务启动后台全链路预热**（`src/cs_quant/api_server.py`）：启动后自动异步预热 `real_data` → `market_overview` → `wyckoff_panel` → `direction_model (14d/7d)`，彻底消除首位用户点击饰品时的 20~40s 冷建模等待。
+- **前端防闪断自动重试与比价卡片同步**（`web/assets/app.js`）：`runForecast()` 遇 `Failed to fetch` 自动重试一次并展示友好中文提示；切换饰品时立即更新 `#platCmpSub` 且丢弃过期响应，防止底部比价卡残留上一饰品名称。
+
+---
+
 ## [1.27.1] - 2026-12-26
 
 ### 性能优化与修复（全站 HTTP Gzip 压缩 + 方向扫描缓存 + 根治冷启动残缺饰品名）

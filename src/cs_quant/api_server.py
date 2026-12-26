@@ -1338,8 +1338,17 @@ def main() -> None:
 
     def _warmup_caches() -> None:
         try:
-            load_real_kline_dataset()
+            from .curve_microstructure import get_precomputed_wyckoff_panel
+
+            grouped_w, _ = load_real_kline_dataset()
             get_market_overview(refresh=False)
+            if grouped_w:
+                # 后台预热威科夫面板与 14d/7d 方向概率堆叠，消除用户首次点击时的 20~40s 冷建模等待
+                get_precomputed_wyckoff_panel()
+                sample_recs = next((v for v in grouped_w.values() if len(v) >= 60), None)
+                if sample_recs:
+                    predict_direction_signal(sample_recs, horizon=14)
+                    predict_direction_signal(sample_recs, horizon=7)
         except Exception:
             pass
 

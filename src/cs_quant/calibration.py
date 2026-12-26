@@ -230,21 +230,17 @@ def calibrate_k_for_model(
     return estimate_k(normalized, coverage), samples
 
 
-def calibrate_and_conformal_k(
-    records,
-    model_cls,
-    horizon: int = 14,
+def calibrate_and_conformal_k_from_samples(
+    samples: list[tuple[float, float, int, float]],
     coverage: float = DEFAULT_COVERAGE,
     prior_k: float | None = None,
     prior_weight: int | None = None,
-    folds: int = 4,
 ) -> tuple[float, float, list[tuple[float, float, int, float]]]:
-    """一次样本外回测同时计算「经验分位数 k」与「Split Conformal 保形 k」，避免重复拟合。"""
+    """直接复用已有样本外回测残差计算「经验分位数 k」与「Split Conformal 保形 k」，零重复拟合。"""
     if prior_k is None:
         prior_k = PRIOR_K
     if prior_weight is None:
         prior_weight = PRIOR_WEIGHT
-    samples = out_of_sample_residuals(records, model_cls, horizon=horizon, folds=folds)
     normalized = [
         log(actual / predicted) / (sigma * sqrt(max(step, 1)))
         for predicted, actual, step, sigma in samples
@@ -258,6 +254,22 @@ def calibrate_and_conformal_k(
         cw = len(normalized) / (len(normalized) + prior_weight // 2)
         k_conf = cw * raw + (1.0 - cw) * prior_k
     return k_emp, k_conf, samples
+
+
+def calibrate_and_conformal_k(
+    records,
+    model_cls,
+    horizon: int = 14,
+    coverage: float = DEFAULT_COVERAGE,
+    prior_k: float | None = None,
+    prior_weight: int | None = None,
+    folds: int = 4,
+) -> tuple[float, float, list[tuple[float, float, int, float]]]:
+    """一次样本外回测同时计算「经验分位数 k」与「Split Conformal 保形 k」，避免重复拟合。"""
+    samples = out_of_sample_residuals(records, model_cls, horizon=horizon, folds=folds)
+    return calibrate_and_conformal_k_from_samples(
+        samples, coverage=coverage, prior_k=prior_k, prior_weight=prior_weight
+    )
 
 
 def walk_forward_coverage(

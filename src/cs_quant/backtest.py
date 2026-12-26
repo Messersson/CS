@@ -39,6 +39,7 @@ HEAVY_MODEL_NAMES = {
     "ExtraTreesForecaster",
     "KernelSVRForecaster",
     "KNNPatternForecaster",
+    "SklearnHGBForecaster",
 }
 
 INVALID_RESULT = {
@@ -181,6 +182,7 @@ def fast_holdout_backtest(
     holdout: int = 14,
     folds: int = 8,
     min_train: int = 150,
+    residual_sink: list[tuple[float, float, int, float]] | None = None,
 ) -> dict[str, float]:
     """多折滚动 holdout 评估（当前主评估器）。
 
@@ -229,6 +231,11 @@ def fast_holdout_backtest(
 
         actual = [record.price for record in test]
         anchor = train[-1].price
+        if residual_sink is not None:
+            sigma_fold = model.recent_volatility() if hasattr(model, "recent_volatility") else 0.02
+            for step, (pred_p, rec_t) in enumerate(zip(predictions, test), start=1):
+                if pred_p > 0 and rec_t.price > 0:
+                    residual_sink.append((float(pred_p), float(rec_t.price), step, float(sigma_fold)))
         # 基准必须是「随机漫步平坦预测」。
         # 早期用「逐日滞后真实价」做基准，它会追噪声，比平坦预测更差，
         # 结果连 naive 都被算出正技能分，排序被污染。
