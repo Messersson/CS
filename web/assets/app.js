@@ -70,7 +70,7 @@ function updateLangButton() {
   const btn = byId("langToggleBtn");
   if (!btn) return;
   const isZh = state.itemLang === "zh";
-  btn.textContent = isZh ? "中文名 ⇄ EN" : "英文名 ⇄ 中文";
+  btn.textContent = isZh ? "中文" : "EN";
   btn.classList.toggle("is-active", isZh);
   btn.title = isZh ? "当前显示中文饰品名，点击切换英文原名" : "当前显示英文原名，点击切换官方中文饰品名";
 }
@@ -3276,12 +3276,19 @@ function initAutopilotChartHover() {
    Navigation & Event Wiring
    =========================================================================== */
 
+const _MORE_VIEWS = new Set(["flow", "models", "backtest", "tracker", "agents"]);
+
 function activateView(name, { syncHash = true } = {}) {
   if (!VIEWS.includes(name)) name = "overview";
   state.view = name;
-  document.querySelectorAll(".nav-tab").forEach((t) => {
+  document.querySelectorAll(".nav-tab[data-view-target]").forEach((t) => {
     t.classList.toggle("is-active", t.dataset.viewTarget === name);
   });
+  const moreBtn = byId("navMoreBtn");
+  const moreMenu = byId("navMoreMenu");
+  if (moreBtn) moreBtn.classList.toggle("is-active", _MORE_VIEWS.has(name));
+  if (moreMenu) moreMenu.hidden = true;
+  if (moreBtn) moreBtn.setAttribute("aria-expanded", "false");
   document.querySelectorAll(".shell-main > [data-view]").forEach((sec) => {
     sec.classList.toggle("is-visible", sec.dataset.view === name);
   });
@@ -5136,6 +5143,46 @@ async function init() {
   });
   initSteamdtKeyModal();
   initRealDeskEvents();
+  // 简洁导航「更多 ▾」与「系统 ▾」下拉开关
+  const _bindPop = (btnId, menuId) => {
+    const btn = byId(btnId);
+    const menu = byId(menuId);
+    if (!btn || !menu) return;
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = menu.hidden;
+      byId("navMoreMenu") && (byId("navMoreMenu").hidden = true);
+      byId("sysPopover") && (byId("sysPopover").hidden = true);
+      byId("navMoreBtn")?.setAttribute("aria-expanded", "false");
+      byId("sysMenuBtn")?.setAttribute("aria-expanded", "false");
+      menu.hidden = !willOpen;
+      btn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+  };
+  _bindPop("navMoreBtn", "navMoreMenu");
+  _bindPop("sysMenuBtn", "sysPopover");
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("#navMoreWrap")) {
+      const m = byId("navMoreMenu");
+      if (m && !m.hidden) {
+        m.hidden = true;
+        byId("navMoreBtn")?.setAttribute("aria-expanded", "false");
+      }
+    }
+    if (!e.target.closest("#sysMenuWrap")) {
+      const s = byId("sysPopover");
+      if (s && !s.hidden) {
+        s.hidden = true;
+        byId("sysMenuBtn")?.setAttribute("aria-expanded", "false");
+      }
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      byId("navMoreMenu") && (byId("navMoreMenu").hidden = true);
+      byId("sysPopover") && (byId("sysPopover").hidden = true);
+    }
+  });
   document.querySelectorAll("[data-mover-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       _mktMoverTab = btn.dataset.moverTab || "gainers";

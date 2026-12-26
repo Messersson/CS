@@ -4,63 +4,42 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.32.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.33.0" />
   </head>
   <body>
-    <!-- 顶部全局命令栏（替代占空间的侧栏） -->
+    <!-- SkinPan 风格简洁顶部导航栏（56px） -->
     <header class="terminal-header">
       <div class="brand-lockup">
-        <div class="brand-badge">CQ</div>
+        <div class="brand-badge">CS</div>
         <div class="brand-title">
-          <strong>CS QUANT PRO</strong>
-          <span>SteamDT · Wyckoff · Closed-Loop</span>
+          <strong>CS量化</strong>
+          <span>饰品行情与托管</span>
         </div>
       </div>
 
-      <nav class="cmd-nav" role="tablist" aria-label="交易终端视图">
-        <button class="nav-tab is-active" type="button" data-view-target="overview">总览</button>
-        <button class="nav-tab" type="button" data-view-target="radar">方向雷达</button>
-        <button class="nav-tab" type="button" data-view-target="flow">曲线主力</button>
-        <button class="nav-tab" type="button" data-view-target="buy">买入排行</button>
-        <button class="nav-tab" type="button" data-view-target="models">模型对比</button>
-        <button class="nav-tab" type="button" data-view-target="backtest">策略回测</button>
-        <button class="nav-tab" type="button" data-view-target="paper">模拟实盘</button>
+      <nav class="cmd-nav" role="tablist" aria-label="主导航">
+        <button class="nav-tab is-active" type="button" data-view-target="overview">行情</button>
+        <button class="nav-tab" type="button" data-view-target="buy">买入榜</button>
+        <button class="nav-tab" type="button" data-view-target="radar">选品雷达</button>
         <button class="nav-tab" type="button" data-view-target="autopilot">AI 托管</button>
-        <button class="nav-tab" type="button" data-view-target="realdesk">真实账户</button>
-        <button class="nav-tab" type="button" data-view-target="tracker">误差追踪</button>
-        <button class="nav-tab" type="button" data-view-target="agents">智能体</button>
+        <button class="nav-tab" type="button" data-view-target="paper">模拟盘</button>
+        <button class="nav-tab" type="button" data-view-target="realdesk">实盘账本</button>
+        <div class="nav-more-wrap" id="navMoreWrap">
+          <button class="nav-tab nav-more-btn" id="navMoreBtn" type="button" aria-expanded="false">更多 ▾</button>
+          <div class="nav-more-menu" id="navMoreMenu" hidden>
+            <button class="nav-tab nav-menu-item" type="button" data-view-target="flow">主力资金</button>
+            <button class="nav-tab nav-menu-item" type="button" data-view-target="models">模型对比</button>
+            <button class="nav-tab nav-menu-item" type="button" data-view-target="backtest">策略回测</button>
+            <button class="nav-tab nav-menu-item" type="button" data-view-target="tracker">误差复盘</button>
+            <button class="nav-tab nav-menu-item" type="button" data-view-target="agents">AI 设置</button>
+          </div>
+        </div>
       </nav>
 
       <div class="cmd-actions">
-        <select id="horizonSelect" class="ctrl-select" title="预测周期">
-          <option value="3">3 天</option>
-          <option value="7">7 天</option>
-          <option value="14" selected>14 天</option>
-          <option value="30">30 天</option>
-          <option value="60">60 天</option>
-        </select>
-        <select id="platformSelect" class="ctrl-select" title="交易平台成本与T+7锁定">
-          <option value="buff">BUFF (2.5%)</option>
-          <option value="buff_withdraw">BUFF+提现</option>
-          <option value="youpin">悠悠有品 (2.0%)</option>
-          <option value="csfloat">CSFloat</option>
-          <option value="c5">C5GAME</option>
-          <option value="steam">Steam (~15%)</option>
-          <option value="otc_low">自有渠道 (1.0%)</option>
-        </select>
-        <button id="openModelsBtn" class="btn btn-ghost" type="button">模型 (<span id="selectedModelCount">6</span>)</button>
-        <button id="runForecastBtn" class="btn btn-primary" type="button">运行分析</button>
-        <button id="langToggleBtn" class="btn btn-ghost" type="button" title="一键切换饰品名称中/英文显示" style="padding:0 10px">英文名</button>
-        <button id="themeToggleBtn" class="btn btn-ghost btn-icon" type="button" title="切换暗色/亮色主题">☀</button>
-      </div>
-    </header>
-
-    <!-- 实时标的切换与状态条 -->
-    <div class="ticker-strip">
-      <div class="instrument-picker">
-        <div class="catalog-search-wrap">
-          <input id="itemSearch" class="ctrl-input instrument-search" type="search" placeholder="搜中/英文饰品（回车搜全库）" autocomplete="off" />
-          <button id="catalogSearchBtn" class="btn btn-ghost" style="height:32px;padding:0 10px;font-size:11.5px" type="button" title="在全库 45,907 个 CS2 饰品中搜索并一键拉取真实走势">搜全库</button>
+        <div class="catalog-search-wrap header-search-wrap">
+          <input id="itemSearch" class="ctrl-input instrument-search" type="search" placeholder="搜索饰品（回车全库）" autocomplete="off" />
+          <button id="catalogSearchBtn" class="btn btn-primary btn-search-sm" type="button" title="搜索全库 45,907 个 CS2 饰品">搜索</button>
           <div id="catalogPopover" class="catalog-popover" hidden>
             <div class="catalog-popover-head">
               <span id="catalogPopoverMeta">全库 45,907 饰品 · 本地真实池 -- 品</span>
@@ -69,25 +48,59 @@
             <div id="catalogResults" class="catalog-results"></div>
           </div>
         </div>
-        <select id="itemSelect" class="ctrl-select instrument-select"></select>
-        <label class="live-check">
+        <div class="header-util-pill">
+          <button id="langToggleBtn" class="util-btn" type="button" title="切换饰品中/英文名">中文</button>
+          <span class="util-sep"></span>
+          <button id="themeToggleBtn" class="util-btn util-icon" type="button" title="切换浅色/深色主题">☀</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 精简分析工具条（低干扰 · 低级状态收入「系统 ▾」） -->
+    <div class="ticker-strip">
+      <div class="instrument-picker">
+        <select id="itemSelect" class="ctrl-select instrument-select" aria-label="当前饰品"></select>
+        <select id="horizonSelect" class="ctrl-select" title="预测周期">
+          <option value="3">3 天</option>
+          <option value="7">7 天</option>
+          <option value="14" selected>14 天</option>
+          <option value="30">30 天</option>
+          <option value="60">60 天</option>
+        </select>
+        <select id="platformSelect" class="ctrl-select" title="交易平台费率口径">
+          <option value="buff">BUFF (2.5%)</option>
+          <option value="buff_withdraw">BUFF+提现</option>
+          <option value="youpin">悠悠 (2.0%)</option>
+          <option value="csfloat">CSFloat</option>
+          <option value="c5">C5GAME</option>
+          <option value="steam">Steam (~15%)</option>
+          <option value="otc_low">自有 (1.0%)</option>
+        </select>
+        <button id="openModelsBtn" class="btn btn-ghost" type="button">模型 (<span id="selectedModelCount">6</span>)</button>
+        <button id="runForecastBtn" class="btn btn-primary" type="button">分析</button>
+        <label class="live-check" title="使用 SteamDT 实时行情">
           <input id="liveToggle" type="checkbox" checked />
-          <span>SteamDT 实时</span>
+          <span>实时</span>
         </label>
       </div>
       <div class="ticker-meta">
         <span class="pill pill-brand" id="itemPoolPill">真实池 -- 品</span>
-        <span class="pill" id="dataSourcePill">数据源：加载中</span>
-        <button type="button" class="ver-pill steamdt-key-pill" id="steamdtKeyOpenBtn" title="加密配置 SteamDT OpenAPI 密钥（保存后不可还原查看）">SteamDT 密钥</button>
-        <span class="pill" id="costPill">买0%/卖-- · T+7</span>
-        <span class="pill pill-brand" id="optVersionPill">闭环校准 v--</span>
-        <span class="sys-ver-group" aria-label="版本与更新">
-          <span class="ver-pill" id="sysVersionPill">当前版本 v--</span>
-          <button type="button" class="ver-pill ver-pill-check" id="sysCheckUpdateBtn">检查更新</button>
-          <button type="button" class="ver-pill ver-pill-update" id="sysApplyUpdateBtn" disabled>立即更新</button>
-          <a class="ver-pill ver-pill-repo" id="sysRepoLink" href="https://github.com/Messersson/CS" target="_blank" rel="noopener">GitHub 仓库</a>
-        </span>
         <span class="status-dot" id="statusText">初始化</span>
+        <button type="button" class="btn btn-ghost btn-sm" id="steamdtKeyOpenBtn" title="加密配置 SteamDT OpenAPI 密钥（保存后不可还原查看）">API 密钥</button>
+        <div class="sys-menu-wrap" id="sysMenuWrap">
+          <button type="button" class="btn btn-ghost btn-sm" id="sysMenuBtn" aria-expanded="false">系统 ▾</button>
+          <div class="sys-popover" id="sysPopover" hidden>
+            <div class="sys-pop-row"><span>数据来源</span><span class="pill" id="dataSourcePill">加载中</span></div>
+            <div class="sys-pop-row"><span>费率规则</span><span class="pill" id="costPill">买0%/卖-- · T+7</span></div>
+            <div class="sys-pop-row"><span>模型校准</span><span class="pill pill-brand" id="optVersionPill">闭环校准 v--</span></div>
+            <div class="sys-pop-row"><span>当前版本</span><span class="ver-pill" id="sysVersionPill">v--</span></div>
+            <div class="sys-pop-actions">
+              <button type="button" class="ver-pill ver-pill-check" id="sysCheckUpdateBtn">检查更新</button>
+              <button type="button" class="ver-pill ver-pill-update" id="sysApplyUpdateBtn" disabled>立即更新</button>
+              <a class="ver-pill ver-pill-repo" id="sysRepoLink" href="https://github.com/Messersson/CS" target="_blank" rel="noopener">GitHub</a>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
     <div id="sysUpdateNotice" class="sys-update-notice" hidden></div>
@@ -170,10 +183,10 @@
         <article class="card plat-cmp-card" id="platformCompareCard" style="margin-bottom:12px">
           <div class="card-head" style="margin-bottom:8px">
             <div>
-              <h3>跨平台实时智能比价（买入 0% · 含卖出费与提现费）</h3>
-              <span class="card-sub" id="platCmpSub">基于 SteamDT 官方实时各平台挂单价，自动挑选最优买入与最优卖出平台</span>
+              <h3>跨平台比价</h3>
+              <span class="card-sub" id="platCmpSub">自动比对各平台挂单价，买入 0% 手续费，卖出区分场内与提现</span>
             </div>
-            <button id="platCmpRefreshBtn" class="btn btn-ghost" style="height:26px;padding:0 10px;font-size:11.5px" type="button">刷新比价</button>
+            <button id="platCmpRefreshBtn" class="btn btn-ghost btn-sm" type="button">刷新</button>
           </div>
           <div class="plat-cmp-summary" id="platCmpSummary">
             <div class="plat-cmp-kpi"><span>推荐买入平台</span><b id="platCmpBestBuy">--</b><small id="platCmpBestBuySub">--</small></div>
@@ -204,10 +217,10 @@
         <article class="card plat-cmp-card" id="arbitrageCard" style="margin-bottom:12px">
           <div class="card-head" style="margin-bottom:8px">
             <div>
-              <h3>跨平台套利路线（扣费后利润 · T+7 保本跌幅 · 流动性分级）</h3>
-              <span class="card-sub" id="arbSub">逐件比对各平台最低在售价，只列扣费后利润为正的路线；保本跌幅对照该品真实日线历史上 7 日内最大跌幅</span>
+              <h3>套利机会</h3>
+              <span class="card-sub" id="arbSub">只列扣费后净赚路线，并对照该品真实 7 日历史最大跌幅</span>
             </div>
-            <button id="arbRefreshBtn" class="btn btn-ghost" style="height:26px;padding:0 10px;font-size:11.5px" type="button">刷新路线</button>
+            <button id="arbRefreshBtn" class="btn btn-ghost btn-sm" type="button">刷新</button>
           </div>
           <div class="plat-cmp-summary" id="arbSummary">
             <div class="plat-cmp-kpi"><span>正利润路线</span><b id="arbRouteCount">--</b><small id="arbRouteCountSub">--</small></div>
@@ -347,7 +360,7 @@
                 <option value="knife">仅刀具</option>
                 <option value="case">仅武器箱</option>
               </select>
-              <button id="radarScanBtn" class="btn btn-primary" type="button">扫描聚焦标的池</button>
+              <button id="radarScanBtn" class="btn btn-primary" type="button">开始扫描</button>
             </div>
           </div>
           <div class="toolbar-row" style="margin-bottom:12px">
@@ -427,7 +440,7 @@
                 <h3>跨平台盘口与市场资金扫描</h3>
                 <span class="card-sub" id="quoteCount">--</span>
               </div>
-              <button id="marketReportBtn" class="btn btn-primary" type="button">扫描全市场资金</button>
+              <button id="marketReportBtn" class="btn btn-primary" type="button">刷新资金</button>
             </div>
             <div class="grid-auto-stats" style="margin-bottom:12px">
               <div class="stat-box"><span>跨平台最低</span><b id="platformLow">--</b></div>
@@ -450,10 +463,10 @@
         <article class="card">
           <div class="card-head">
             <div>
-              <h3>全量真实饰品买入推荐值排行（扣成本 · 含 T+7）</h3>
-              <span class="card-sub" id="buySummary">默认仅扣平台卖出手续费（场内滚存，不把一次性提现费平摊到每笔交易）；可一键切换对比含提现/保守吃单</span>
+              <h3>买入推荐榜</h3>
+              <span class="card-sub" id="buySummary">默认仅扣平台卖出费（场内滚存）；可切换对比含提现与保守吃单口径</span>
             </div>
-            <button id="buyRefreshBtn" class="btn btn-primary" type="button">刷新全量排行</button>
+            <button id="buyRefreshBtn" class="btn btn-primary" type="button">刷新榜单</button>
           </div>
           <div class="toolbar-row" style="margin-bottom:12px">
             <label><span>成本口径</span>
@@ -489,7 +502,7 @@
             <label style="flex:1;min-width:160px"><span>筛关键词（中/英文）</span>
               <input id="buyFilterInput" class="ctrl-input" type="search" placeholder="如 AK / 手套 / 印花集 / 红线" />
             </label>
-            <label class="live-check" style="margin-bottom:6px">
+            <label class="live-check" style="flex-direction:row;align-items:center;gap:6px;margin-bottom:4px;white-space:nowrap">
               <input id="buyOnlyActionable" type="checkbox" />
               <span>仅看建议/关注</span>
             </label>
@@ -601,7 +614,7 @@
               <h3>T+7 模拟实盘策略回测</h3>
               <span class="card-sub" id="btStatus">无前视 T+1 成交 · 精确复利成本 · 回撤熔断</span>
             </div>
-            <button id="btRunButton" class="btn btn-primary" type="button">运行策略回测</button>
+            <button id="btRunButton" class="btn btn-primary" type="button">开始回测</button>
           </div>
           <div class="toolbar-row" style="margin-bottom:12px">
             <label><span>策略</span>
@@ -664,7 +677,7 @@
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <input id="paperResetCapital" class="ctrl-input" type="number" min="100" step="100" placeholder="重置资产 (¥)" style="width:132px" title="重置模拟账户时使用的初始资产金额" />
-              <button id="paperMtmButton" class="btn btn-ghost" type="button">重估净值</button>
+              <button id="paperMtmButton" class="btn btn-ghost" type="button">更新净值</button>
               <button id="paperResetButton" class="btn btn-ghost" type="button">重置账户</button>
             </div>
           </div>
@@ -708,7 +721,7 @@
             <label><span>数量</span><input id="paperQty" class="ctrl-input" type="number" min="1" step="1" value="1" /></label>
             <label><span>成交价（真实行情·不可改）</span><input id="paperQuote" class="ctrl-input" type="text" readonly tabindex="-1" style="min-width:248px" title="严禁手工报价：买入/卖出均按提交时服务器端真实行情最新交易日收盘价成交，且以提交当日为成交日" /></label>
             <label style="flex:1;min-width:160px"><span>备注</span><input id="paperNote" class="ctrl-input" type="text" placeholder="模拟实盘验证记录" /></label>
-            <button id="paperOrderButton" class="btn btn-primary" type="button">提交模拟单</button>
+            <button id="paperOrderButton" class="btn btn-primary" type="button">下单</button>
           </div>
           <p class="card-sub" style="margin:-4px 0 12px">交易规则：成交价只取服务器端真实行情最新价；成交日一律为提交当日（不接受历史日期回填）；买入后强制 T+7 冷却，冷却期内不可卖出。</p>
           <div id="paperMessage" class="alert-banner" style="display:none;margin-bottom:12px"></div>
@@ -747,19 +760,19 @@
         <article class="card">
           <div class="card-head">
             <div>
-              <h3>AI 自动托管交易账户（多饰品自主选品 · 资金分配 · 真实盈亏）</h3>
-              <span class="card-sub" id="apSubtitle">基于 SteamDT 701 品 × 365 天真实行情 · 买入0%仅卖出费 · 多价位分散与 T+7 锁定</span>
+              <h3>AI 托管账户</h3>
+              <span class="card-sub" id="apSubtitle">基于昨日已走完日线决策 · 实时价即时成交 · 每小时自动重评并严格锁定 T+7</span>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <div class="seg-toggle" role="tablist" aria-label="托管模式">
-                <button id="apModeLiveBtn" class="seg-btn is-active" type="button" data-ap-mode="live">持续托管账户 (从今日起算)</button>
-                <button id="apModeSimBtn" class="seg-btn" type="button" data-ap-mode="sim">历史因果回测 (研究用)</button>
+                <button id="apModeLiveBtn" class="seg-btn is-active" type="button" data-ap-mode="live">实时托管</button>
+                <button id="apModeSimBtn" class="seg-btn" type="button" data-ap-mode="sim">历史回测</button>
               </div>
-              <button id="apRunSimBtn" class="btn btn-primary" type="button" style="display:none">运行历史研究回测</button>
-              <button id="apStepLiveBtn" class="btn btn-primary" type="button">执行今日 AI 调仓</button>
-              <button id="apMaxReturnPresetBtn" class="btn btn-ghost" type="button" title="自动设为：不限平台最低费率(2.0%) · 全501品池 · 收益最大化满仓分配 · 不限单品件数上限 · 0%现金缓冲">⚡ 收益最大化预设</button>
-              <button id="apMarkLiveBtn" class="btn btn-ghost" type="button">按最新行情盯市</button>
-              <button id="apResetLiveBtn" class="btn btn-ghost" type="button">从今日新建空账户</button>
+              <button id="apRunSimBtn" class="btn btn-primary" type="button" style="display:none">开始回测</button>
+              <button id="apStepLiveBtn" class="btn btn-primary" type="button">立即决策</button>
+              <button id="apMaxReturnPresetBtn" class="btn btn-ghost" type="button" title="自动设为：不限平台最低费率(2.0%) · 全池 · 收益最大化满仓分配 · 0%现金缓冲">最大收益预设</button>
+              <button id="apMarkLiveBtn" class="btn btn-ghost" type="button">更新净值</button>
+              <button id="apResetLiveBtn" class="btn btn-ghost" type="button">重置账户</button>
             </div>
           </div>
 
@@ -1144,13 +1157,13 @@
         <article class="card">
           <div class="card-head">
             <div>
-              <h3>真实账户托管工作台（BUFF · 悠悠有品 · C5GAME）</h3>
-              <span class="card-sub">零密码 · 零 Cookie · C5 官方只读余额直连 · 分平台预算 5 档分散 · T+7 跨三平台最优卖出 · 17 维实盘 1.5× 权重反哺</span>
+              <h3>实盘账本</h3>
+              <span class="card-sub">BUFF · 悠悠 · C5 只读对账与指令生成 · 零密码零 Cookie</span>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <a class="btn btn-ghost" href="/api/real-desk/fills/export" style="text-decoration:none">导出成交 CSV</a>
-              <button id="rdRefreshBtn" class="btn btn-ghost" type="button">刷新状态</button>
-              <button id="rdGenerateBtn" class="btn btn-primary" type="button">生成今日交易指令单</button>
+              <a class="btn btn-ghost" href="/api/real-desk/fills/export" style="text-decoration:none">导出 CSV</a>
+              <button id="rdRefreshBtn" class="btn btn-ghost" type="button">刷新</button>
+              <button id="rdGenerateBtn" class="btn btn-primary" type="button">生成指令</button>
             </div>
           </div>
 
@@ -1754,6 +1767,6 @@
       </div>
     </div>
 
-    <script src="/assets/app.js?v=1.32.0"></script>
+    <script src="/assets/app.js?v=1.33.0"></script>
   </body>
 </html>
