@@ -114,3 +114,35 @@ def test_real_desk_balances_ticket_confirm_and_t7_lock(tmp_path: Path) -> None:
     assert snap_s["balances"]["YOUPIN"] == round(bal_before + 147.0, 2)
     assert snap_s["summary"]["realized_pnl"] == 47.0
     assert snap_s["summary"]["total_fees_paid"] == 3.0
+
+
+def test_real_desk_manual_sell_delete_export_and_links(tmp_path: Path) -> None:
+    from cs_quant.real_desk import delete_holding_manual, export_real_fills_csv, platform_search_url, sell_holding_manual
+
+    ledger = tmp_path / "real_accounts2.json"
+    update_platform_balances({"BUFF": 1000.0}, path=ledger)
+    old_day = (date.today() - timedelta(days=9)).isoformat()
+    add_manual_holding(platform="BUFF", item_id="AWP | Asiimov (Field-Tested)", qty=1, buy_price=500.0, buy_date=old_day, path=ledger)
+    lot_id = load_real_accounts(ledger)["holdings"][0]["lot_id"]
+
+    # Sell unlocked BUFF lot -> 600 * (1 - 0.025) = 585.0 -> pnl = +85.0
+    snap = sell_holding_manual(lot_id, 600.0, path=ledger)
+    assert snap["balances"]["BUFF"] == 1585.0
+    assert snap["summary"]["realized_pnl"] == 85.0
+    assert snap["summary"]["total_fees_paid"] == 15.0
+    assert len(snap["fills"]) == 1
+
+    csv_text = export_real_fills_csv(path=ledger)
+    assert "AWP | Asiimov (Field-Tested)" in csv_text
+    assert "15.0" in csv_text
+
+    # Delete typo holding without altering cash
+    add_manual_holding(platform="C5", item_id="Typo Skin", qty=1, buy_price=10.0, path=ledger)
+    typo_id = load_real_accounts(ledger)["holdings"][0]["lot_id"]
+    snap_d = delete_holding_manual(typo_id, path=ledger)
+    assert snap_d["holdings"] == []
+    assert snap_d["balances"]["BUFF"] == 1585.0
+
+    assert "buff.163.com" in platform_search_url("BUFF", "AK-47 | Redline")
+    assert "youpin898.com" in platform_search_url("YOUPIN", "AK-47 | Redline")
+    assert "c5game.com" in platform_search_url("C5", "AK-47 | Redline")

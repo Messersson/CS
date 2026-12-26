@@ -14,7 +14,10 @@ import json
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
+import csv
+import io
 import uuid
 
 from .config import DATA_DIR
@@ -593,6 +596,119 @@ def cancel_ticket(ticket_id: str, *, path: Path = REAL_ACCOUNTS_FILE) -> dict[st
     return build_real_desk_snapshot(path=path)
 
 
+def platform_search_url(platform: str, item_id: str) -> str:
+    q = quote(str(item_id or "").strip())
+    p = str(platform or "BUFF").upper()
+    if p == "C5":
+        return f"https://www.c5game.com/csgo?keyword={q}"
+    if p == "YOUPIN":
+        return f"https://www.youpin898.com/market/csgo?search={q}"
+    return f"https://buff.163.com/market/csgo#tab=selling&page_num=1&search={q}"
+
+
+def sell_holding_manual(
+    lot_id: str,
+    actual_price: float,
+    *,
+    actual_qty: int | None = None,
+    actual_platform: str | None = None,
+    note: str = "",
+    path: Path = REAL_ACCOUNTS_FILE,
+) -> dict[str, Any]:
+    """手工卖出已过 T+7 的真实持仓（严格执行 T+7 锁定与实扣卖出平台手续费）。"""
+    acc = load_real_accounts(path)
+    lot = next((l for l in acc.get("holdings", []) if l["lot_id"] == lot_id), None)
+    if not lot:
+        raise ValueError("持仓记录不存在")
+    today = date.today()
+    if today < _parse_date(lot["unlock_date"]):
+        raise ValueError(f"该持仓仍在 T+7 冷却期（解锁日 {lot['unlock_date']}）")
+    px = round(float(actual_price), 2)
+    if px <= 0:
+        raise ValueError("实际卖出价必须大于 0")
+    plat = str(actual_platform or lot["platform"]).strip().upper()
+    if plat not in PLATFORMS:
+        plat = lot["platform"]
+    pmeta = PLATFORMS[plat]
+    sell_qty = min(int(lot["qty"]), max(1, int(actual_qty or lot["qty"])))
+    gross = px * sell_qty
+    fee = round(gross * pmeta["sell_fee"], 2)
+    net_proc = round(gross - fee, 2)
+    cost_part = round(float(lot["buy_price"]) * sell_qty, 2)
+    pnl = round(net_proc - cost_part, 2)
+
+    acc["balances"][plat] = round(float(acc["balances"].get(plat, 0.0)) + net_proc, 2)
+    acc["total_fees_paid"] = round(float(acc["total_fees_paid"]) + fee, 2)
+    acc["realized_pnl"] = round(float(acc["realized_pnl"]) + pnl, 2)
+    if sell_qty >= int(lot["qty"]):
+        acc["holdings"] = [l for l in acc.get("holdings", []) if l["lot_id"] != lot_id]
+    else:
+        lot["qty"] = int(lot["qty"]) - sell_qty
+        lot["cost_basis"] = round(float(lot["buy_price"]) * lot["qty"], 2)
+    acc.setdefault("fills", []).append(
+        {
+            "date": today.isoformat(),
+            "action": "SELL",
+            "platform": plat,
+            "item_id": lot["item_id"],
+            "qty": sell_qty,
+            "price": px,
+            "fee": fee,
+            "pnl": pnl,
+            "note": note.strip() or "手工平仓",
+        }
+    )
+    _append_real_fill_journal(
+        {
+            "action": "SELL",
+            "account_mode": "real_desk_manual",
+            "exec_date": today.isoformat(),
+            "item_id": lot["item_id"],
+            "platform": plat,
+            "qty": sell_qty,
+            "price": px,
+            "fee": fee,
+            "net_pnl": pnl,
+            "note": note.strip() or "手工平仓",
+        }
+    )
+    save_real_accounts(acc, path)
+    return build_real_desk_snapshot(path=path)
+
+
+def delete_holding_manual(lot_id: str, *, path: Path = REAL_ACCOUNTS_FILE) -> dict[str, Any]:
+    """删除误录持仓（不修改余额与盈亏）。"""
+    acc = load_real_accounts(path)
+    before = len(acc.get("holdings", []))
+    acc["holdings"] = [l for l in acc.get("holdings", []) if l["lot_id"] != lot_id]
+    if len(acc["holdings"]) == before:
+        raise ValueError("未找到对应持仓记录")
+    save_real_accounts(acc, path)
+    return build_real_desk_snapshot(path=path)
+
+
+def export_real_fills_csv(*, path: Path = REAL_ACCOUNTS_FILE) -> str:
+    acc = load_real_accounts(path)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["date", "action", "platform", "item_id", "qty", "price", "fee", "net_pnl", "note"])
+    for f in acc.get("fills", []):
+        writer.writerow(
+            [
+                f.get("date", ""),
+                f.get("action", ""),
+                f.get("platform", ""),
+                f.get("item_id", ""),
+                f.get("qty", ""),
+                f.get("price", ""),
+                f.get("fee", ""),
+                f.get("pnl", ""),
+                f.get("note", ""),
+            ]
+        )
+    return buf.getvalue()
+
+
 def build_real_desk_snapshot(
     *,
     path: Path = REAL_ACCOUNTS_FILE,
@@ -667,10 +783,12 @@ def build_real_desk_snapshot(
             "cash_out_equity": cash_out_equity,
             "holding_count": len(holdings_out),
             "pending_ticket_count": len(pending),
+            "fill_count": len(acc.get("fills", [])),
         },
         "holdings": holdings_out,
-        "pending_tickets": pending,
+        "pending_tickets": [{**t, "search_url": platform_search_url(t.get("platform", "BUFF"), t.get("item_id", ""))} for t in pending],
         "ticket_history": done[:20],
+        "fills": list(reversed(acc.get("fills", [])[-40:])),
         "c5_api": get_c5_key_status(),
         "webhook": get_webhook_status(),
     }

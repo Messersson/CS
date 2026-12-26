@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.15.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.16.0" />
   </head>
   <body>
     <!-- 顶部全局命令栏（替代占空间的侧栏） -->
@@ -1027,6 +1027,7 @@
               <span class="card-sub">零密码 · 零 Cookie · 仅以 AES-256-GCM 加密保存 C5 官方 app-key 与 Webhook · 人工确认成交防误单</span>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <a class="btn btn-ghost" href="/api/real-desk/fills/export" style="text-decoration:none">导出成交 CSV</a>
               <button id="rdRefreshBtn" class="btn btn-ghost" type="button">刷新状态</button>
               <button id="rdGenerateBtn" class="btn btn-primary" type="button">生成今日交易指令单</button>
             </div>
@@ -1109,10 +1110,23 @@
               <thead>
                 <tr>
                   <th>平台</th><th>饰品</th><th>买入日</th><th>解锁日</th><th>状态</th>
-                  <th class="is-num">数量</th><th class="is-num">买入成本</th><th class="is-num">最新参考价</th><th class="is-num">浮动盈亏</th>
+                  <th class="is-num">数量</th><th class="is-num">买入成本</th><th class="is-num">最新参考价</th><th class="is-num">浮动盈亏</th><th>操作</th>
                 </tr>
               </thead>
-              <tbody id="rdHoldingsBody"><tr><td colspan="9" class="table-empty">暂无真实持仓记录</td></tr></tbody>
+              <tbody id="rdHoldingsBody"><tr><td colspan="10" class="table-empty">暂无真实持仓记录</td></tr></tbody>
+            </table>
+          </div>
+
+          <h4 class="sub-head" style="margin-bottom:6px">真实成交流水（已确认回写 · 同步归档至训练库）</h4>
+          <div class="table-wrap" style="margin-bottom:14px">
+            <table>
+              <thead>
+                <tr>
+                  <th>日期</th><th>动作</th><th>平台</th><th>饰品</th><th class="is-num">数量</th>
+                  <th class="is-num">实际成交价</th><th class="is-num">手续费</th><th class="is-num">净盈亏</th>
+                </tr>
+              </thead>
+              <tbody id="rdFillsBody"><tr><td colspan="8" class="table-empty">暂无已确认的真实成交记录</td></tr></tbody>
             </table>
           </div>
 
@@ -1439,6 +1453,6 @@
       </div>
     </div>
 
-    <script src="/assets/app.js?v=1.15.0"></script>
+    <script src="/assets/app.js?v=1.16.0"></script>
   </body>
 </html>

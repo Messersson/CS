@@ -958,6 +958,14 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
             except Exception:
                 pass
 
+            # 每 30 分钟自动巡检真实账户持仓（仅在满 T+7 且触发止盈/止损时生成卖出指令并推送 Webhook）
+            try:
+                from .real_desk import generate_real_tickets
+
+                generate_real_tickets(max_buy_tickets=0)
+            except Exception:
+                pass
+
             # 每 30 分钟自动对在仓/关注/基准标的重新预测并追加保留历史预测曲线档案
             reforecast_meta: dict[str, Any] = {}
             try:

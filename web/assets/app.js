@@ -3810,6 +3810,7 @@ function renderRealDesk(desk) {
             <td class="is-num ${Number(t.est_net_return) >= 0 ? "is-up" : "is-down"}">${signedPercent(t.est_net_return)}</td>
             <td><span class="card-sub">${escapeHtml(t.reason || "")}</span></td>
             <td style="white-space:nowrap">
+              ${t.search_url ? `<a class="btn btn-ghost" style="height:24px;padding:0 7px;font-size:11px;text-decoration:none;display:inline-flex;align-items:center" href="${escapeHtml(t.search_url)}" target="_blank" rel="noopener">打开平台</a>` : ""}
               <button type="button" class="btn btn-primary" style="height:24px;padding:0 8px;font-size:11px" data-rd-confirm="${escapeHtml(t.ticket_id)}" data-rd-px="${t.suggested_price}" data-rd-qty="${t.qty}" data-rd-plat="${escapeHtml(t.platform)}">我已成交</button>
               <button type="button" class="btn btn-ghost" style="height:24px;padding:0 7px;font-size:11px" data-rd-cancel="${escapeHtml(t.ticket_id)}">忽略</button>
             </td>
@@ -3868,12 +3869,65 @@ function renderRealDesk(desk) {
             <td class="is-num">${money(h.cost_basis)}</td>
             <td class="is-num">${money(h.mark_price)}</td>
             <td class="is-num ${u >= 0 ? "is-up" : "is-down"}"><b>${u >= 0 ? "+" : ""}${money(u)} (${signedPercent(h.unrealized_return)})</b></td>
+            <td style="white-space:nowrap">
+              ${h.unlocked ? `<button type="button" class="btn btn-primary" style="height:23px;padding:0 7px;font-size:10.5px" data-rd-sell="${escapeHtml(h.lot_id)}" data-rd-mark="${h.mark_price}" data-rd-qty="${h.qty}" data-rd-plat="${escapeHtml(h.platform)}">卖出</button>` : ""}
+              <button type="button" class="btn btn-ghost" style="height:23px;padding:0 7px;font-size:10.5px" data-rd-del="${escapeHtml(h.lot_id)}">删除</button>
+            </td>
           </tr>`;
         }).join("")
-      : `<tr><td colspan="9" class="table-empty">暂无真实持仓记录</td></tr>`;
+      : `<tr><td colspan="10" class="table-empty">暂无真实持仓记录</td></tr>`;
     hb.querySelectorAll("[data-rd-item]").forEach((el) => {
       el.addEventListener("click", () => jumpToItem(el.dataset.rdItem));
     });
+    hb.querySelectorAll("[data-rd-sell]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pxStr = prompt("请输入实际卖出成交单价（¥）：", btn.dataset.rdMark || "");
+        if (!pxStr) return;
+        const px = Number(pxStr);
+        if (!(px > 0)) return setStatus("卖出价必须大于 0");
+        const { ok, data } = await postJson("/api/real-desk/holdings/sell", {
+          lot_id: btn.dataset.rdSell,
+          actual_price: px,
+          actual_qty: Number(btn.dataset.rdQty || 1),
+          actual_platform: btn.dataset.rdPlat,
+        });
+        if (ok && data?.desk) {
+          renderRealDesk(data.desk);
+          renderBanner("rdMessage", "已卖出平仓", `已按 ¥${px.toFixed(2)} 结算并实扣平台卖出费，同时写入训练日志。`);
+        } else {
+          renderBanner("rdMessage", "卖出失败", data?.error || "未知错误");
+        }
+      });
+    });
+    hb.querySelectorAll("[data-rd-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!confirm("仅删除此条误录持仓（不修改余额与盈亏）？")) return;
+        const { ok, data } = await postJson("/api/real-desk/holdings/delete", { lot_id: btn.dataset.rdDel });
+        if (ok && data?.desk) renderRealDesk(data.desk);
+      });
+    });
+  }
+
+  // Real confirmed fills table
+  const fb = byId("rdFillsBody");
+  if (fb) {
+    const fills = desk.fills || [];
+    fb.innerHTML = fills.length
+      ? fills.map((f) => {
+          const isBuy = f.action === "BUY";
+          const pnl = Number(f.pnl || 0);
+          return `<tr>
+            <td>${escapeHtml(f.date || "")}</td>
+            <td><span class="pill ${isBuy ? "pill-brand" : "pill-up"}" style="font-size:10px">${isBuy ? "买入" : "卖出"}</span></td>
+            <td>${escapeHtml(f.platform || "")}</td>
+            <td>${escapeHtml(itemName(f.item_id || ""))}</td>
+            <td class="is-num">${f.qty ?? 1}</td>
+            <td class="is-num">${money(f.price)}</td>
+            <td class="is-num">${money(f.fee)}</td>
+            <td class="is-num ${pnl >= 0 ? "is-up" : "is-down"}">${isBuy ? "--" : `${pnl >= 0 ? "+" : ""}${money(pnl)}`}</td>
+          </tr>`;
+        }).join("")
+      : `<tr><td colspan="8" class="table-empty">暂无已确认的真实成交记录</td></tr>`;
   }
 }
 

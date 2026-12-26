@@ -45,9 +45,12 @@ from .real_desk import (
     clear_c5_api_key,
     clear_webhook_config,
     confirm_ticket_execution,
+    delete_holding_manual,
+    export_real_fills_csv,
     generate_real_tickets,
     save_c5_api_key,
     save_webhook_config,
+    sell_holding_manual,
     send_webhook_alert,
     update_platform_balances,
 )
@@ -253,6 +256,14 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"autopilot": build_autopilot_snapshot(load_autopilot_account())})
             elif parsed.path == "/api/real-desk/status":
                 self._send_json({"ok": True, "desk": build_real_desk_snapshot()})
+            elif parsed.path == "/api/real-desk/fills/export":
+                raw = ("\ufeff" + export_real_fills_csv()).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="real_account_fills.csv"')
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
             elif parsed.path == "/api/autopilot/journal":
                 params = parse_qs(parsed.query)
                 action = params.get("action", [""])[0].strip() or None
@@ -418,6 +429,21 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                         ),
                     }
                 )
+            elif parsed.path == "/api/real-desk/holdings/sell":
+                self._send_json(
+                    {
+                        "ok": True,
+                        "desk": sell_holding_manual(
+                            str(body.get("lot_id") or ""),
+                            float(body.get("actual_price", 0.0)),
+                            actual_qty=int(body["actual_qty"]) if body.get("actual_qty") else None,
+                            actual_platform=str(body.get("actual_platform") or "") or None,
+                            note=str(body.get("note") or ""),
+                        ),
+                    }
+                )
+            elif parsed.path == "/api/real-desk/holdings/delete":
+                self._send_json({"ok": True, "desk": delete_holding_manual(str(body.get("lot_id") or ""))})
             elif parsed.path == "/api/real-desk/c5/config":
                 st = save_c5_api_key(str(body.get("app_key") or ""), str(body.get("app_secret") or ""))
                 self._send_json({"ok": True, "c5_api": st, "desk": build_real_desk_snapshot()})
