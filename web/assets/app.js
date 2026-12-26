@@ -5027,7 +5027,11 @@ function initSteamdtKeyModal() {
     setSteamdtNotice("正在通过加密密钥向 SteamDT 官方接口发起连通性测试...", true);
     const { ok, data } = await postJson("/api/steamdt/test", {});
     if (ok) {
-      setSteamdtNotice(`连接成功！CS2 大盘实时指数 ${data.index ?? "--"}（${data.diff_percent ?? "--"}%）。`, true);
+      const msg = data.message
+        || (data.platform_count != null
+          ? `连接成功！密钥有效（返回 ${data.platform_count} 个平台实时报价${data.min_price != null ? `，最低 ¥${data.min_price}` : ""}）。`
+          : `连接成功！CS2 大盘实时指数 ${data.index ?? "--"}（${data.diff_percent ?? "--"}%）。`);
+      setSteamdtNotice(msg, true);
     } else {
       setSteamdtNotice(`连接失败：${data?.error || "请检查密钥是否有效"}`, false);
     }

@@ -68,9 +68,11 @@ def _extract_data(payload: Any) -> Any:
         return payload
     success = payload.get("success")
     code = payload.get("code")
+    err_code = payload.get("errorCode")
     if success is False or (code not in {None, 0, "0", 200, "200"} and "data" in payload):
-        message = payload.get("message") or payload.get("msg") or code
-        raise SteamDTOpenAPIError(f"SteamDT OpenAPI returned error: {message}")
+        message = payload.get("errorMsg") or payload.get("message") or payload.get("msg") or err_code or code
+        prefix = f"[{err_code}] " if err_code not in {None, ""} else ""
+        raise SteamDTOpenAPIError(f"SteamDT OpenAPI {prefix}{message}")
     return payload.get("data", payload)
 
 

@@ -662,24 +662,39 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "results": out_map})
             elif parsed.path == "/api/steamdt/test":
                 st = get_steamdt_key_status()
-                if not st.get("configured"):
+                if not st.get("configured") and not (st.get("backup") or {}).get("configured"):
                     self._send_json({"ok": False, "error": "尚未配置 SteamDT 密钥", "steamdt": st}, status=400)
                 else:
-                    idx = fetch_broad_market_index(refresh=True)
-                    if not idx:
-                        self._send_json(
-                            {"ok": False, "error": "SteamDT 接口未返回大盘数据，请核对密钥或网络", "steamdt": st},
-                            status=502,
-                        )
-                    else:
+                    # 使用配额充足（60次/分）的 /open/cs2/v1/price/single 验证密钥有效性，
+                    # 避免消耗配额极紧的 /open/cs2/broad/v1/index（易报 4005 上限而误判密钥无效！）
+                    from urllib.parse import quote as _url_quote
+                    from .steamdt_openapi import _request_json as _sdt_req
+
+                    probe_item = "AK-47 | Redline (Field-Tested)"
+                    try:
+                        rows = _sdt_req(f"/open/cs2/v1/price/single?marketHashName={_url_quote(probe_item)}")
+                        valid_rows = [r for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict) and float(r.get("sellPrice") or 0) > 0]
+                        min_px = min((float(r["sellPrice"]) for r in valid_rows), default=None)
                         self._send_json(
                             {
                                 "ok": True,
-                                "index": idx.get("index"),
-                                "diff_percent": idx.get("diff_percent"),
+                                "probe_item": probe_item,
+                                "platform_count": len(valid_rows),
+                                "min_price": round(min_px, 2) if min_px is not None else None,
+                                "message": f"连接成功！密钥有效（{probe_item} 返回 {len(valid_rows)} 个平台实时报价"
+                                + (f"，最低 ¥{min_px:.2f}）" if min_px is not None else "）"),
                                 "steamdt": st,
                             }
                         )
+                    except SteamDTOpenAPIError as exc:
+                        err_txt = str(exc)
+                        if "4005" in err_txt or "上限" in err_txt:
+                            hint = f"密钥本身可能有效，但当前触发 SteamDT 接口上限：{err_txt}"
+                        elif "401" in err_txt or "403" in err_txt:
+                            hint = f"SteamDT 鉴权失败（请检查密钥或 IP 白名单）：{err_txt}"
+                        else:
+                            hint = err_txt
+                        self._send_json({"ok": False, "error": hint, "steamdt": st}, status=502)
             elif parsed.path == "/api/paper/mark-to-market":
                 # 只按服务器端真实行情重估；忽略前端传入的任何价格/日期
                 prices, _quote_date = _latest_real_quotes()

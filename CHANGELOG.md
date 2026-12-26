@@ -9,6 +9,13 @@
 
 ---
 
+## [1.26.4] - 2026-12-26
+
+### 修复（SteamDT 连通性测试误报密钥无效）
+- **修复 `/api/steamdt/test` 误用低配额大盘接口导致 `4005` 限频被误报为密钥无效**：实测同一密钥请求 `/open/cs2/broad/v1/index` 触发 `errorCode: 4005（当前接口请求已达到上限）`，而 `/open/cs2/v1/price/single`（60 次/分）正常返回实时报价。现改用 `price/single` 探测，并让 `steamdt_openapi.py` 正确解析 `errorCode` / `errorMsg`（不再返回 `None`），精确区分限频、鉴权失败与网络超时。
+
+---
+
 ## [1.26.3] - 2026-12-26
 
 ### 修复（写入 SteamDT 密钥后立即唤醒后台同步）
