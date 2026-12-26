@@ -1798,7 +1798,7 @@ async function loadTracker() {
         : "0 / 20 笔 (积累中)";
     }
     if (byId("tkGateStatus")) {
-      const sched = d.auto_opt_schedule || {};
+      const sched = sumP.auto_opt_schedule || {};
       const gs = cal.gate_status;
       const prefix = gs === "accepted"
         ? "已采纳✓"

@@ -9,6 +9,13 @@
 
 ---
 
+## [1.14.1] - 2026-12-26
+
+### 修复（Fixed）
+- 修复 `误差追踪`（`loadTracker()`）中 `d.auto_opt_schedule` 未定义（应为 `sumP.auto_opt_schedule`）导致的 `ReferenceError`，恢复 `trackerChart`、分模型误差排行榜、分步长衰减曲线与每 2 周自动优化倒计时正常渲染。
+
+---
+
 ## [1.14.0] - 2026-12-26
 
 ### 完成收尾（Completed All Code Gaps）
