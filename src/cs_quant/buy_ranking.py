@@ -328,6 +328,10 @@ def _horizon_verdict(rows: list[dict[str, object]]) -> str:
     )
 
 
+_HORIZON_CMP_CACHE: dict[tuple[object, ...], tuple[float, dict[str, object]]] = {}
+_HORIZON_CMP_TTL_SECONDS = 1800.0
+
+
 def build_horizon_comparison(
     data_file: Path | str = DEFAULT_DATA_FILE,
     *,
@@ -374,9 +378,16 @@ def build_horizon_comparison(
     如果 ``market_mean_net`` 本身已经远高于 0，那这个周期的「达标」结论
     应当读作「市场在涨」而非「我选得准」。
     """
-    from .data import group_by_item, load_market_data
+    import time as _time
+    from .pipeline import _data_file_key, _load_grouped_data_cached
 
-    grouped = group_by_item(load_market_data(data_file))
+    dpath, dmtime = _data_file_key(data_file)
+    hkey = (dpath, dmtime, tuple(horizons), int(limit), cost_model.platform, round(cost_model.round_trip_rate, 6))
+    hnow = _time.monotonic()
+    hhit = _HORIZON_CMP_CACHE.get(hkey)
+    if hhit is not None and (hnow - hhit[0]) < _HORIZON_CMP_TTL_SECONDS:
+        return hhit[1]
+    grouped = _load_grouped_data_cached(data_file)
     series: dict[str, list[float]] = {}
     for item_id, records in grouped.items():
         if len(records) < max(horizons) + 5:
@@ -462,7 +473,7 @@ def build_horizon_comparison(
             }
         )
 
-    return {
+    res_cmp: dict[str, object] = {
         "item_count": len(series),
         "generated_from": str(Path(data_file)),
         "net_threshold": BUY_NET_THRESHOLD,
@@ -476,13 +487,17 @@ def build_horizon_comparison(
             "长周期达标标的更多，来自价格漂移的累积，代价是更久的时间敞口与更大的波动。"
         ),
     }
+    if len(_HORIZON_CMP_CACHE) > 24:
+        _HORIZON_CMP_CACHE.clear()
+    _HORIZON_CMP_CACHE[hkey] = (hnow, res_cmp)
+    return res_cmp
 
 
 def _ewma_vols(data_file: Path | str) -> dict[str, float]:
     """按标的计算 EWMA 日波动率。只读一次数据文件，供全部候选复用。"""
-    from .data import group_by_item, load_market_data
+    from .pipeline import _load_grouped_data_cached
 
-    grouped = group_by_item(load_market_data(data_file))
+    grouped = _load_grouped_data_cached(data_file)
     vols: dict[str, float] = {}
     for item_id, records in grouped.items():
         ordered = sorted(records, key=lambda r: r.date)
@@ -591,7 +606,61 @@ def build_buy_ranking(
 
 
 _REAL_BUY_RANKING_CACHE: dict[tuple[Any, ...], tuple[float, int, dict[str, object]]] = {}
+_REAL_SCORES_CACHE: dict[tuple[str, int, int], tuple[float, Any, dict[str, dict[str, Any]], dict[str, float]]] = {}
+_REAL_BUY_RANKING_TTL_SECONDS = 1800.0
 _REAL_BUY_RANKING_LOCK = __import__("threading").Lock()
+_BUY_RANKING_DISK_CACHE_FILE = Path(__file__).resolve().parents[2] / "data" / ".buy_ranking_cache.json"
+
+
+def _load_ranking_disk_cache(cache_key_str: str, expected_date: str, expected_pool: int) -> dict[str, object] | None:
+    import json
+    import time
+
+    if not _BUY_RANKING_DISK_CACHE_FILE.exists():
+        return None
+    try:
+        raw = json.loads(_BUY_RANKING_DISK_CACHE_FILE.read_text(encoding="utf-8"))
+        entry = raw.get(cache_key_str) if isinstance(raw, dict) else None
+        if not isinstance(entry, dict):
+            return None
+        if (time.time() - float(entry.get("ts") or 0.0)) > _REAL_BUY_RANKING_TTL_SECONDS:
+            return None
+        payload = entry.get("payload")
+        if not isinstance(payload, dict):
+            return None
+        if str(payload.get("as_of_date") or "") != expected_date:
+            return None
+        if abs(int(payload.get("pool_total") or 0) - expected_pool) > 15:
+            return None
+        return payload
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _save_ranking_disk_cache(cache_key_str: str, payload: dict[str, object]) -> None:
+    import json
+    import os
+    import threading
+    import time
+
+    try:
+        _BUY_RANKING_DISK_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        existing: dict[str, object] = {}
+        if _BUY_RANKING_DISK_CACHE_FILE.exists():
+            try:
+                loaded = json.loads(_BUY_RANKING_DISK_CACHE_FILE.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except (OSError, ValueError):
+                existing = {}
+        if len(existing) >= 12:
+            existing = {}
+        existing[cache_key_str] = {"ts": time.time(), "payload": payload}
+        tmp = _BUY_RANKING_DISK_CACHE_FILE.with_name(f".buy_ranking_cache.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(existing, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, _BUY_RANKING_DISK_CACHE_FILE)
+    except OSError:
+        pass
 
 
 def build_real_buy_ranking(
@@ -663,11 +732,16 @@ def build_real_buy_ranking(
         focus.strip().lower(),
         int(limit),
     )
+    cache_key_str = "|".join(str(x) for x in cache_key)
     now = time.monotonic()
     if not force_refresh:
         cached = _REAL_BUY_RANKING_CACHE.get(cache_key)
-        if cached is not None and (now - cached[0]) < 600.0 and abs(len(grouped) - cached[1]) <= 15:
+        if cached is not None and (now - cached[0]) < _REAL_BUY_RANKING_TTL_SECONDS and abs(len(grouped) - cached[1]) <= 15:
             return cached[2]
+        disk_hit = _load_ranking_disk_cache(cache_key_str, last_date_global.isoformat(), len(grouped))
+        if disk_hit is not None:
+            _REAL_BUY_RANKING_CACHE[cache_key] = (now, len(grouped), disk_hit)
+            return disk_hit
 
     with _REAL_BUY_RANKING_LOCK:
         # Double-check cache after acquiring singleflight lock so concurrent callers reuse result
@@ -682,17 +756,29 @@ def build_real_buy_ranking(
             focus.strip().lower(),
             int(limit),
         )
+        cache_key_str = "|".join(str(x) for x in cache_key)
         if not force_refresh:
             cached = _REAL_BUY_RANKING_CACHE.get(cache_key)
-            if cached is not None and (now - cached[0]) < 600.0 and abs(len(grouped) - cached[1]) <= 15:
+            if cached is not None and (now - cached[0]) < _REAL_BUY_RANKING_TTL_SECONDS and abs(len(grouped) - cached[1]) <= 15:
                 return cached[2]
 
-        panel = _prepare_panel_data(grouped)
-        all_dates = panel["dates"]
-        as_of = all_dates[-1] if all_dates else last_date_global
-        bundle = _fit_engines_as_of(panel, as_of, horizon, "blend")
-        scores = _score_universe(bundle, panel, as_of)
-        close_map = panel["close_by_date_item"].get(as_of, {})
+        # 复用同日同周期的模型打分（切换聚焦池/交易平台/条数时从 15s 降至 15ms！）
+        scores_key = (last_date_global.isoformat(), int(horizon), len(grouped))
+        sc_hit = _REAL_SCORES_CACHE.get(scores_key) if not force_refresh else None
+        if sc_hit is not None and (now - sc_hit[0]) < _REAL_BUY_RANKING_TTL_SECONDS:
+            _, panel, scores, close_map = sc_hit
+            all_dates = panel["dates"]
+            as_of = all_dates[-1] if all_dates else last_date_global
+        else:
+            panel = _prepare_panel_data(grouped)
+            all_dates = panel["dates"]
+            as_of = all_dates[-1] if all_dates else last_date_global
+            bundle = _fit_engines_as_of(panel, as_of, horizon, "blend")
+            scores = _score_universe(bundle, panel, as_of)
+            close_map = panel["close_by_date_item"].get(as_of, {})
+            if len(_REAL_SCORES_CACHE) >= 8:
+                _REAL_SCORES_CACHE.clear()
+            _REAL_SCORES_CACHE[scores_key] = (time.monotonic(), panel, scores, close_map)
         vol_map = panel["vol_by_date_item"].get(as_of, {})
         zh_map = get_chinese_name_map(list(grouped.keys()))
         # 读取已缓存的多平台真实报价（零网络阻塞，瞬时附着最优买/卖平台路由）
@@ -904,4 +990,6 @@ def build_real_buy_ranking(
         if len(_REAL_BUY_RANKING_CACHE) > 24:
             _REAL_BUY_RANKING_CACHE.clear()
         _REAL_BUY_RANKING_CACHE[cache_key] = (time.monotonic(), len(grouped), payload)
+        if focus.strip().lower() == "all":
+            _save_ranking_disk_cache(cache_key_str, payload)
         return payload

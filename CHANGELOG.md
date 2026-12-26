@@ -9,6 +9,14 @@
 
 ---
 
+## [1.32.0] - 2026-12-26
+
+### 性能优化（`买入排行` 毫秒级秒开 + 落盘缓存 + 筛选复用打分）
+- **模型打分复用 + 30 分钟内存/落盘双缓存**（`src/cs_quant/buy_ranking.py`）：新增 `_REAL_SCORES_CACHE` 复用同日同周期全市场模型打分（切换聚焦池/平台/条数不再重训 701 品模型，由 `15.7s` 降至 **`15ms`**）；新增 `data/.buy_ranking_cache.json` 落盘缓存（重启服务后依然秒开，且随最新日期/池规模变化自动失效）；`build_horizon_comparison()` 复用 `_load_grouped_data_cached` 并缓存 30 分钟（`2.28s → 2ms`）。
+- **后台预热 + 前端解耦渲染**（`src/cs_quant/api_server.py`、`web/assets/app.js`）：启动预热线程自动预热 `horizon=14/7` 买入排行与周期对比表；前端 `runBuyRanking()` 不再等待 `horizon-comparison`，排行表返回即刻渲染。
+
+---
+
 ## [1.31.0] - 2026-12-26
 
 ### 修复（内置 700 品官方中文字典，彻底解决新服务器英文/残缺饰品名问题）

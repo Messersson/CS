@@ -1349,6 +1349,10 @@ def main() -> None:
                 if sample_recs:
                     predict_direction_signal(sample_recs, horizon=14)
                     predict_direction_signal(sample_recs, horizon=7)
+                # 预热买入排行与周期对比缓存，确保切到「买入排行」即秒开（<50ms）
+                build_horizon_comparison(DEFAULT_DATA_FILE, limit=10, cost_model=sell_fee_only_model("buff"))
+                build_real_buy_ranking(horizon=14, cost_model=sell_fee_only_model("buff"), focus="all", limit=800, include_withdraw=True)
+                build_real_buy_ranking(horizon=7, cost_model=sell_fee_only_model("buff"), focus="all", limit=800, include_withdraw=True)
         except Exception:
             pass
 

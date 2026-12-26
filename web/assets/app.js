@@ -1566,10 +1566,32 @@ async function runBuyRanking(forceRefresh = false) {
   if (body) body.innerHTML = `<tr><td colspan="12" class="table-empty">正在基于最新真实 SteamDT 行情计算全量买入推荐值...</td></tr>`;
   try {
     const forceQ = forceRefresh === true ? "&force=1" : "";
-    const [buyP, horP] = await Promise.all([
-      fetchJson(`/api/market/buy-ranking?source=real&limit=800&focus=${encodeURIComponent(focus)}&horizon=${horizon}&platform=${encodeURIComponent(platform)}&include_withdraw=1${forceQ}`),
-      fetchJson(`/api/market/horizon-comparison?limit=10&platform=${encodeURIComponent(platform)}`).catch(() => ({ comparison: {} })),
-    ]);
+    // 周期对比表独立异步加载，绝不阻塞全量买入排行表首屏渲染
+    const horPromise = fetchJson(`/api/market/horizon-comparison?limit=10&platform=${encodeURIComponent(platform)}`)
+      .then((horP) => {
+        const comp = horP.comparison || {};
+        byId("horizonVerdict").textContent = comp.verdict || "--";
+        const rows = comp.horizons || [];
+        const maxR = Math.max(...rows.map((x) => Number(x.profitable_ratio) || 0), 0.01);
+        byId("horizonRows").innerHTML = rows
+          .map(
+            (x) => `
+          <tr>
+            <td><b>${x.horizon} 天</b></td>
+            <td class="is-num">${x.profitable_count} / ${x.sample_items}</td>
+            <td class="is-num">${x.qualified_count}</td>
+            <td class="is-num">${percent(x.profitable_ratio, 1)}</td>
+            <td class="is-num ${x.market_mean_net >= 0 ? "is-up" : "is-down"}">${signedPercent(x.market_mean_net)}</td>
+            <td class="is-num ${x.market_median_net >= 0 ? "is-up" : "is-down"}">${signedPercent(x.market_median_net)}</td>
+            <td class="is-num ${x.best_net_return >= 0 ? "is-up" : "is-down"}">${signedPercent(x.best_net_return)}</td>
+            <td><div class="horizon-bar"><i style="width:${Math.max(3, (x.profitable_ratio / maxR) * 100)}%" data-active="${x.qualified_count > 0}"></i></div></td>
+          </tr>`,
+          )
+          .join("");
+      })
+      .catch(() => {});
+
+    const buyP = await fetchJson(`/api/market/buy-ranking?source=real&limit=800&focus=${encodeURIComponent(focus)}&horizon=${horizon}&platform=${encodeURIComponent(platform)}&include_withdraw=1${forceQ}`);
     const rk = buyP.ranking || {};
     state.buyCandidates = rk.candidates || [];
     state.buyCostModes = rk.cost_modes || {};
@@ -1581,27 +1603,8 @@ async function runBuyRanking(forceRefresh = false) {
     registerZhNames(nm);
 
     renderBuyTable();
-
-    const comp = horP.comparison || {};
-    byId("horizonVerdict").textContent = comp.verdict || "--";
-    const rows = comp.horizons || [];
-    const maxR = Math.max(...rows.map((x) => Number(x.profitable_ratio) || 0), 0.01);
-    byId("horizonRows").innerHTML = rows
-      .map(
-        (x) => `
-      <tr>
-        <td><b>${x.horizon} 天</b></td>
-        <td class="is-num">${x.profitable_count} / ${x.sample_items}</td>
-        <td class="is-num">${x.qualified_count}</td>
-        <td class="is-num">${percent(x.profitable_ratio, 1)}</td>
-        <td class="is-num ${x.market_mean_net >= 0 ? "is-up" : "is-down"}">${signedPercent(x.market_mean_net)}</td>
-        <td class="is-num ${x.market_median_net >= 0 ? "is-up" : "is-down"}">${signedPercent(x.market_median_net)}</td>
-        <td class="is-num ${x.best_net_return >= 0 ? "is-up" : "is-down"}">${signedPercent(x.best_net_return)}</td>
-        <td><div class="horizon-bar"><i style="width:${Math.max(3, (x.profitable_ratio / maxR) * 100)}%" data-active="${x.qualified_count > 0}"></i></div></td>
-      </tr>`,
-      )
-      .join("");
     state.buyLoaded = true;
+    void horPromise;
   } catch (err) {
     byId("buySummary").textContent = `扫描失败：${err.message || err}`;
     if (body) body.innerHTML = `<tr><td colspan="12" class="table-empty">计算失败：${escapeHtml(err.message || err)}</td></tr>`;
