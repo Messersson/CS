@@ -617,3 +617,37 @@ def test_plan_diversified_buys_spreads_tiers_and_recycles_cash() -> None:
     assert total_units >= 15  # buys many units via cash recycling
     assert total_spent >= 7800.0  # >97% cash deployed (no 60% idle cash)
     assert total_spent <= 8000.0 + 1e-6
+
+
+def test_live_instant_uses_prior_close_signal_and_strict_t7(tmp_path: Path) -> None:
+    """实时托管 live_instant：信号严格只用昨日及更早日线，按今日实时价立即成交，严格锁 T+7。"""
+    today = date.today()
+    grouped = _build_panel(n_days=140, n_items=8)
+    ledger = tmp_path / "ap_instant.json"
+    reset_autopilot_account(
+        {
+            "initial_capital": 20_000.0,
+            "platform": "buff",
+            "max_positions": 5,
+            "buy_threshold": 0.0,
+            "cost_stress_check": False,
+        },
+        path=ledger,
+        grouped=grouped,
+    )
+    snap = step_autopilot_live(
+        grouped=grouped,
+        path=ledger,
+        execution_mode="live_instant",
+    )
+    acc = load_autopilot_account(ledger)
+    assert acc.get("pending_buys") == []
+    assert acc.get("pending_sells") == []
+    for lot in acc["open_lots"]:
+        assert lot["exec_price_basis"] == "live_quote_from_prior_close_signal"
+        assert lot["signal_date"] < lot["entry_date"]
+        assert lot["entry_date"] == today.isoformat()
+        assert lot["unlock_date"] == (today + timedelta(days=7)).isoformat()
+    assert acc["closed_trades"] == []
+    assert snap["summary"]["sell_count"] == 0
+    assert acc.get("last_hourly_decision_slot")

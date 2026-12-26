@@ -3169,20 +3169,20 @@ def step_autopilot_live(
     calibration_state_path: Path | None = None,
     force_replan: bool = False,
     trigger_source: str = "manual",
+    execution_mode: str | None = None,
 ) -> dict[str, Any]:
     """用最新真实行情重训/打分并执行一轮 AI 自动买卖调仓。
 
-    严格规则：
-      - 交易日期一律用真实系统日期 ``today``（signal_date 记录对应真实行情日）；
-      - 买入信号在 t 日收盘生成，挂单必须等到下一根真实日线（``as_of > signal_date``）
-        才按该日收盘价成交，杜绝「用信号当天收盘价立即成交」的同 bar 偏差；
-      - 卖出信号同样在 t 日收盘生成，挂卖单等出现下一根真实日线（``as_of > signal_date``）
-        才按该日收盘价成交，与买入侧对称，杜绝卖出侧同 bar 成交；
-      - T+7 冷却期未满的批次绝不卖出；同一交易日不重复开新仓。
+    双模式严格隔离：
+      - **实时托管默认 ``execution_mode="live_instant"``**（当 ``grouped is None`` 或显式指定）：
+        信号仅使用**已走完的昨日及更早日线（``r.date < as_of``）**，彻底不含今日未收盘价格；
+        决策产生后**立刻按当下最新真实市价（``close_map``）成交**，``signal_date < entry_date``，
+        且自成交日起严格锁定 **T+7**（7 天内严禁卖出）。
+      - **历史回测 / ``execution_mode="next_bar_close"``**：
+        保留原有次日收盘价（``next_bar_close``）撮合规则，防止历史回测同 bar 偏差。
 
     v1.23.0：每次 step 会把全横截面打分写入实时方向预测台账（``direction_predictions.jsonl``），
     并记录一次模型拟合实验（``model_experiments.jsonl``），供在线校准监控与冠军-挑战者对比。
-    仅在真实行情（``grouped is None``）或显式传入 ``monitor_path`` 时落盘，避免污染测试/回测。
     v1.24.0：真实行情下校准器候选会与 ``calibration_state.json`` 里持久化的线上冠军在同一
     OOF holdout 上比较，仅当显著更优才晋级（见 ``calibration_registry``）。
     """
@@ -3190,6 +3190,9 @@ def step_autopilot_live(
     is_real_data = grouped is None
     if grouped is None:
         grouped, _ = load_real_kline_dataset()
+    effective_mode = execution_mode or ("live_instant" if is_real_data else "next_bar_close")
+    is_instant = effective_mode == "live_instant"
+
     today = date.today()
     data_as_of, close_map = _latest_real_closes(grouped)
     as_of = min(data_as_of, today)
@@ -3198,14 +3201,27 @@ def step_autopilot_live(
     stress_cm = _stress_cost_model(cfg, cm) if cfg.cost_stress_check else None
     lock_days = max(DEFAULT_TRADE_LOCK_DAYS, int(cm.trade_lock_days))
 
-    panel = _prepare_panel_data(grouped)
+    # 实时即时成交模式下：信号严格基于已完成的前一日及更早日线（r.date < as_of），绝不偷看今日未收盘价
+    signal_grouped = grouped
+    signal_as_of = as_of
+    if is_instant:
+        prior_grouped = {
+            iid: [r for r in recs if r.date < as_of]
+            for iid, recs in grouped.items()
+        }
+        prior_grouped = {iid: recs for iid, recs in prior_grouped.items() if len(recs) >= 30}
+        if len(prior_grouped) >= max(5, min(20, len(grouped) // 2)):
+            signal_grouped = prior_grouped
+            signal_as_of = max(recs[-1].date for recs in prior_grouped.values())
+
+    panel = _prepare_panel_data(signal_grouped)
     cstate = calibration_state_path
     if cstate is None and is_real_data:
         from .calibration_registry import DEFAULT_CALIBRATION_STATE
 
         cstate = DEFAULT_CALIBRATION_STATE
-    bundle = _fit_engines_as_of(panel, as_of, cfg.horizon, cfg.engine, calibration_state_path=cstate)
-    scores = _score_universe(bundle, panel, as_of)
+    bundle = _fit_engines_as_of(panel, signal_as_of, cfg.horizon, cfg.engine, calibration_state_path=cstate)
+    scores = _score_universe(bundle, panel, signal_as_of)
 
     # 在线校准监控：记录全横截面概率与市场状态（仅真实行情或显式指定台账路径）
     if scores and (is_real_data or monitor_path is not None):
@@ -3294,9 +3310,12 @@ def step_autopilot_live(
         )
     )
 
-    # 1a) 当前 bar 的出场信号（SL/TP/MAX_HOLD/MODEL_SELL/KILL_SWITCH）：只挂卖单，次日成交
+    # 1a) 当前出场信号（SL/TP/MAX_HOLD/MODEL_SELL/KILL_SWITCH）：
+    #     - live_instant：仅对已满 T+7 的批次按当下最新真实市价即时成交；
+    #     - next_bar_close：挂卖单等待下一根日线成交。
     pending_lot_ids = {str(o.get("lot_id")) for o in (account.get("pending_sells") or [])}
-    for lot in account.get("open_lots", []):
+    removed_instant_lot_ids: set[str] = set()
+    for lot in list(account.get("open_lots", [])):
         lot_id = str(lot.get("lot_id") or "")
         if lot_id in pending_lot_ids:
             continue
@@ -3321,14 +3340,70 @@ def step_autopilot_live(
         if not reason:
             continue
         if today >= _parse_date(lot["unlock_date"]) and hold >= lock_days:
-            if _queue_sell_order(account, lot, reason=reason, as_of=as_of, ref_price=px, est_net_return=ret):
-                queued_sells.append(f"{lot['item_id']}({reason} 待下一交易日成交)")
+            if is_instant:
+                net_proc, s_fee, trade = _execute_sell_lot(lot, today, px, cm, reason)
+                trade["signal_date"] = signal_as_of.isoformat()
+                trade["exec_price_basis"] = "live_quote_from_prior_close_signal"
+                account["cash"] = round(float(account["cash"]) + net_proc, 2)
+                account["total_fees_paid"] = round(float(account["total_fees_paid"]) + s_fee, 2)
+                account["total_traded_notional"] = round(float(account["total_traded_notional"]) + net_proc, 2)
+                account["realized_pnl"] = round(float(account["realized_pnl"]) + float(trade["net_pnl"]), 2)
+                account["sell_count"] = int(account.get("sell_count", 0)) + 1
+                account.setdefault("closed_trades", []).append(trade)
+                removed_instant_lot_ids.add(lot_id)
+                sells_today.append(
+                    f"{lot['item_id']}({reason} {trade['net_return']*100:+.1f}% [即时¥{px:.2f}])"
+                )
+                if is_real_data:
+                    rec_last = grouped.get(lot["item_id"], [None])[-1]
+                    journal_entries.append(
+                        _make_sell_journal_entry(
+                            account_mode="live_autopilot",
+                            cfg=cfg,
+                            trading_cm=cm,
+                            lot=lot,
+                            trade=trade,
+                            exec_date=today.isoformat(),
+                            exec_price_basis="live_quote_from_prior_close_signal",
+                            rec=rec_last,
+                        )
+                    )
+            else:
+                if _queue_sell_order(account, lot, reason=reason, as_of=as_of, ref_price=px, est_net_return=ret):
+                    queued_sells.append(f"{lot['item_id']}({reason} 待下一交易日成交)")
         else:
             account["t7_lock_blocks"] = int(account.get("t7_lock_blocks", 0)) + 1
+    if removed_instant_lot_ids:
+        account["open_lots"] = [
+            l for l in account.get("open_lots", []) if str(l.get("lot_id")) not in removed_instant_lot_ids
+        ]
 
-    # 1b) 执行上一交易日挂出的买单（必须等行情推进到更新一根 bar 后才成交，避免同 bar 成交）
+    # 1b) 执行此前挂出的买单（live_instant 下清空历史遗留挂单并释放预算，统一走当下实时即时成交）
     if account.get("kill_switch_triggered"):
         account["pending_buys"] = []
+    elif is_instant:
+        # 旧版 next_bar_close 遗留的待买单：如果已到期先按实时价成交，未到期则释放交由下方实时信号重新即时建仓
+        legacy_pending = list(account.get("pending_buys") or [])
+        if legacy_pending:
+            buys_today.extend(
+                _execute_pending_buys_live(
+                    account,
+                    cfg=cfg,
+                    cm=cm,
+                    full_cm=full_cm,
+                    close_map=close_map,
+                    as_of=as_of,
+                    today=today,
+                    lock_days=lock_days,
+                    is_real_data=is_real_data,
+                    grouped=grouped,
+                    journal_entries=journal_entries,
+                )
+            )
+            # live_instant 下若仍有旧版 next_bar_close 遗留的未到期待买单，直接释放预算交由今日昨日日线信号即时成交
+            if account.get("pending_buys"):
+                account["pending_buys"] = []
+                force_replan = True
     else:
         buys_today.extend(
             _execute_pending_buys_live(
@@ -3351,7 +3426,7 @@ def step_autopilot_live(
     note = ""
     already_stepped = (
         str(account.get("last_step_date") or "") == today.isoformat()
-        and not (force_replan and not (account.get("pending_buys") or []))
+        and not force_replan
     )
     if account.get("kill_switch_triggered"):
         note = str(account.get("kill_switch_reason") or "已触发熔断，暂停新开仓")
@@ -3550,7 +3625,8 @@ def step_autopilot_live(
                     "pending_orders_before": len(account.get("pending_buys") or []),
                     "fee_rate": cm.fee_rate,
                     "withdraw_fee_rate": withdraw_rate,
-                    "execution_timing": "next_bar_close",
+                    "execution_timing": "live_quote_from_prior_close_signal" if is_instant else "next_bar_close",
+                    "signal_as_of": signal_as_of.isoformat(),
                     "risk_scale": round(risk_scale, 3),
                     "dd_throttle_start": cfg.dd_throttle_start,
                     "max_liquidity_participation": cfg.max_liquidity_participation,
@@ -3567,40 +3643,113 @@ def step_autopilot_live(
                         )
                     },
                 }
-                new_orders.append(
-                    {
-                        "order_id": uuid.uuid4().hex[:8],
-                        "action": "BUY",
+                if is_instant:
+                    # 实时即时成交：基于已走完昨日日线（signal_as_of < as_of）选品，立刻按当下真实市价成交，严格锁 T+7
+                    exec_px = raw_px * cm.buy_cost_multiplier
+                    avail_cash = float(account.get("cash", 0.0))
+                    qty_fill = math.floor(min(float(planned_target), avail_cash) / exec_px) if exec_px > 0 else 0
+                    if qty_fill < 1 or qty_fill * exec_px < cfg.min_order_notional:
+                        continue
+                    cost_basis = qty_fill * exec_px
+                    b_fee = qty_fill * (exec_px - raw_px)
+                    unlock = today + timedelta(days=lock_days)
+                    reason_str = (
+                        f"[{PRICE_TIER_LABELS.get(p_tier, p_tier)} · {buy_plat_label}买] "
+                        f"P(UP)={float(sc['p_up'])*100:.1f}% · {sc['driver']}（信号{signal_as_of.isoformat()}→即时成交¥{raw_px:.2f}）"
+                    )
+                    new_lot = {
+                        "lot_id": uuid.uuid4().hex[:8],
                         "item_id": iid,
-                        "signal_date": as_of.isoformat(),
-                        "created_at": _now_iso(),
-                        "budget": round(float(planned_target), 2),
-                        "planned_qty": int(planned_qty),
-                        "ref_price": round(raw_px, 2),
-                        "p_up": sc["p_up"],
-                        "max_qty": (capacity_map.get(iid) or {}).get("max_qty"),
-                        "capacity": analysis["capacity"],
+                        "signal_date": signal_as_of.isoformat(),
+                        "quote_date": as_of.isoformat(),
+                        "entry_date": today.isoformat(),
+                        "unlock_date": unlock.isoformat(),
+                        "exec_price_basis": "live_quote_from_prior_close_signal",
+                        "price_source": "steamdt_real_live_instant",
+                        "buy_platform": buy_plat_code,
+                        "best_sell_platform": sell_out_plat["platform"] if sell_out_plat else None,
+                        "qty": qty_fill,
+                        "entry_raw_price": round(raw_px, 2),
+                        "entry_exec_price": round(exec_px, 2),
+                        "cost_basis": round(cost_basis, 2),
+                        "entry_fees": round(b_fee, 2),
+                        "last_price": round(raw_px, 2),
+                        "entry_prob": sc["p_up"],
                         "price_tier": p_tier,
                         "price_tier_label": PRICE_TIER_LABELS.get(p_tier, p_tier),
-                        "buy_platform": buy_plat_code,
-                        "buy_platform_label": buy_plat_label,
-                        "best_sell_platform": sell_out_plat["platform"] if sell_out_plat else None,
-                        "reason": (
-                            f"[{PRICE_TIER_LABELS.get(p_tier, p_tier)} · {buy_plat_label}买] "
-                            f"P(UP)={float(sc['p_up'])*100:.1f}% · {sc['driver']}（待下一交易日收盘成交）"
-                        ),
-                        "analysis": analysis,
-                        "features": sc.get("features") or [],
+                        "entry_reason": reason_str,
+                        "entry_analysis": analysis,
+                        "entry_features": sc.get("features") or [],
                     }
+                    account["cash"] = round(avail_cash - cost_basis, 2)
+                    account["total_fees_paid"] = round(float(account.get("total_fees_paid", 0.0)) + b_fee, 2)
+                    account["total_traded_notional"] = round(float(account.get("total_traded_notional", 0.0)) + cost_basis, 2)
+                    account["buy_count"] = int(account.get("buy_count", 0)) + 1
+                    account.setdefault("open_lots", []).append(new_lot)
+                    buys_today.append(
+                        f"{iid}×{qty_fill}@¥{raw_px:.2f}[{buy_plat_label}·T+7锁至{unlock.isoformat()}]"
+                    )
+                    if is_real_data:
+                        rec_last = grouped.get(iid, [None])[-1]
+                        journal_entries.append(
+                            _make_buy_journal_entry(
+                                account_mode="live_autopilot",
+                                cfg=cfg,
+                                trading_cm=cm,
+                                full_cm=full_cm,
+                                lot=new_lot,
+                                signal_date=signal_as_of.isoformat(),
+                                exec_date=today.isoformat(),
+                                exec_price_basis="live_quote_from_prior_close_signal",
+                                rec=rec_last,
+                                analysis=analysis,
+                                features=list(sc.get("features") or []),
+                            )
+                        )
+                else:
+                    new_orders.append(
+                        {
+                            "order_id": uuid.uuid4().hex[:8],
+                            "action": "BUY",
+                            "item_id": iid,
+                            "signal_date": as_of.isoformat(),
+                            "created_at": _now_iso(),
+                            "budget": round(float(planned_target), 2),
+                            "planned_qty": int(planned_qty),
+                            "ref_price": round(raw_px, 2),
+                            "p_up": sc["p_up"],
+                            "max_qty": (capacity_map.get(iid) or {}).get("max_qty"),
+                            "capacity": analysis["capacity"],
+                            "price_tier": p_tier,
+                            "price_tier_label": PRICE_TIER_LABELS.get(p_tier, p_tier),
+                            "buy_platform": buy_plat_code,
+                            "buy_platform_label": buy_plat_label,
+                            "best_sell_platform": sell_out_plat["platform"] if sell_out_plat else None,
+                            "reason": (
+                                f"[{PRICE_TIER_LABELS.get(p_tier, p_tier)} · {buy_plat_label}买] "
+                                f"P(UP)={float(sc['p_up'])*100:.1f}% · {sc['driver']}（待下一交易日收盘成交）"
+                            ),
+                            "analysis": analysis,
+                            "features": sc.get("features") or [],
+                        }
+                    )
+            if is_instant:
+                account["last_step_date"] = today.isoformat()
+                note = (
+                    f"已基于已走完过去日线（≤{signal_as_of.isoformat()}）决策，按当下真实市价即时买入 {len(buys_today)} 笔"
+                    f"（覆盖 {len(tiers_hit)} 个价位档，全部严格锁定 T+7）"
+                    + (f"；卖出 {len(sells_today)} 笔" if sells_today else "")
+                    + (f"；挂单深度容量拦截 {len(capacity_blocked)} 个" if capacity_blocked else "")
                 )
-            account.setdefault("pending_buys", []).extend(new_orders)
-            account["last_step_date"] = today.isoformat()
-            note = (
-                f"已挂出 {len(new_orders)} 笔待成交买单（计划 {total_units} 件，覆盖 {len(tiers_hit)} 个价位档），"
-                f"将在下一交易日行情更新后按收盘价成交；今日已成交买入 {len(buys_today)} 笔、卖出 {len(sells_today)} 笔（候选 {len(candidates)}"
-                + (f"，挂单深度容量拦截 {len(capacity_blocked)} 个" if capacity_blocked else "")
-                + "）"
-            )
+            else:
+                account.setdefault("pending_buys", []).extend(new_orders)
+                account["last_step_date"] = today.isoformat()
+                note = (
+                    f"已挂出 {len(new_orders)} 笔待成交买单（计划 {total_units} 件，覆盖 {len(tiers_hit)} 个价位档），"
+                    f"将在下一交易日行情更新后按收盘价成交；今日已成交买入 {len(buys_today)} 笔、卖出 {len(sells_today)} 笔（候选 {len(candidates)}"
+                    + (f"，挂单深度容量拦截 {len(capacity_blocked)} 个" if capacity_blocked else "")
+                    + "）"
+                )
         elif not candidates:
             if threshold_candidates:
                 note = (
@@ -3620,7 +3769,7 @@ def step_autopilot_live(
             note = "可用资金（扣缓冲与已挂单占用后）不足以开新仓"
             if capacity_blocked:
                 note += f"；另有 {len(capacity_blocked)} 个候选受挂单深度容量约束拦截"
-        if not note.startswith("已挂出"):
+        if not note.startswith("已挂出") and not note.startswith("已基于已走完"):
             account["last_step_date"] = today.isoformat()
         if queued_sells and not note.startswith("已挂出"):
             note = f"{note}；已挂出 {len(queued_sells)} 笔待成交卖单（下一交易日收盘成交）"

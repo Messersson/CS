@@ -9,6 +9,17 @@
 
 ---
 
+## [1.30.0] - 2026-12-26
+
+### 交易机制升级（AI 托管实时模式改为「昨日日线出信号 → 当下真实市价即时成交 + 严格 T+7」）
+- **双模式严格隔离**（`src/cs_quant/ai_autopilot.py`）：
+  - **实时托管默认 `execution_mode="live_instant"`**：模型决策严格仅使用**已走完的前一日及更早日线（`r.date < as_of`）**（杜绝偷看今日未收盘价）；产生买/卖信号后**立刻按当下最新真实市价成交**（`exec_price_basis="live_quote_from_prior_close_signal"`），买入记录严格满足 `signal_date < entry_date` 且 `unlock_date = entry_date + 7d`（T+7 锁定期间严禁卖出）；
+  - **历史回测 / `execution_mode="next_bar_close"`**：100% 保留原有 `T+1` 次日收盘价撮合规则，避免历史回测同 bar 虚增收益。
+- **平滑过渡旧版挂单**：实时托管遇到旧版 `next_bar_close` 遗留的未到期 `pending_buys` 时自动释放预留资金并基于已完成昨日日线按实时价即时建仓。
+- **回归测试**：新增 `test_live_instant_uses_prior_close_signal_and_strict_t7` 验证零前视、即时成交与严格 T+7。
+
+---
+
 ## [1.29.0] - 2026-12-26
 
 ### 新增功能（AI 托管每 1 小时自动决策与完整决策日志）
