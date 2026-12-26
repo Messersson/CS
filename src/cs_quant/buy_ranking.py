@@ -694,6 +694,12 @@ def build_real_buy_ranking(
         close_map = panel["close_by_date_item"].get(as_of, {})
         vol_map = panel["vol_by_date_item"].get(as_of, {})
         zh_map = get_chinese_name_map(list(grouped.keys()))
+        # 读取已缓存的多平台真实报价（零网络阻塞，瞬时附着最优买/卖平台路由）
+        from . import platform_compare as _pc
+
+        _pc._ensure_disk_loaded()
+        with _pc._LOCK:
+            _cached_plat_raw = {k: v[1] for k, v in _pc._QUOTE_CACHE.items() if v and v[1]}
 
         # 三套诚实成本口径同时计算（前端可 0ms 即时切换对比）：
         # 1. fee_withdraw（默认，挂单买卖实测）：仅扣平台卖出手续费 + 提现抽点（不虚增最差吃单价差/滑点）
@@ -781,6 +787,13 @@ def build_real_buy_ranking(
             buy_score_cons, verdict_cons = _score_mode(p_up, wyckoff_score, h_vol, net_cons)
 
             cat = item_category(iid)
+            _plat_cmp = (
+                _pc.analyze_platform_quotes(iid, _cached_plat_raw[iid], expected_return=gross_ret)
+                if iid in _cached_plat_raw
+                else None
+            )
+            _bb = _plat_cmp["best_buy"] if (_plat_cmp and _plat_cmp.get("available")) else None
+            _bs = _plat_cmp["best_sell_in_platform"] if (_plat_cmp and _plat_cmp.get("available")) else None
             rows.append(
                 {
                     "item_id": iid,
@@ -788,6 +801,12 @@ def build_real_buy_ranking(
                     "category": cat,
                     "latest_price": round(px, 2),
                     "last_date": recs[-1].date.isoformat(),
+                    "buy_platform": _bb["platform"] if _bb else None,
+                    "buy_platform_label": _bb["label"] if _bb else None,
+                    "best_buy_price": _bb["sell_price"] if _bb else None,
+                    "best_sell_platform": _bs["platform"] if _bs else None,
+                    "best_sell_platform_label": _bs["label"] if _bs else None,
+                    "vs_buff_save_out": _plat_cmp["vs_buff_save_cash_out"] if (_plat_cmp and _plat_cmp.get("available")) else None,
                     "p_up": round(p_up, 4),
                     "gross_return": round(gross_ret, 4),
                     "net_return": round(net_fo, 4),

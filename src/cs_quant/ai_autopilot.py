@@ -2155,10 +2155,43 @@ def mark_autopilot_live(
     sells_today: list[str] = []
     journal_entries: list[dict[str, Any]] = []
     if execute_exits:
+        # auto_best 模式下提前批量拉取在仓解锁候选的多平台真实报价，卖出选净到手最高平台
+        sell_cmp_map: dict[str, dict[str, Any]] = {}
+        if is_real_data and cfg.platform == "auto_best" and account.get("open_lots"):
+            try:
+                from .platform_compare import analyze_platform_quotes, fetch_batch_platform_quotes
+
+                lot_ids = sorted({str(l["item_id"]) for l in account.get("open_lots", []) if l.get("item_id")})
+                raw_batch = fetch_batch_platform_quotes(lot_ids, refresh=False)
+                for iid in lot_ids:
+                    cmp = analyze_platform_quotes(iid, raw_batch.get(iid, []))
+                    if cmp.get("available") and cmp.get("best_sell_in_platform"):
+                        sell_cmp_map[iid] = cmp
+            except Exception:
+                sell_cmp_map = {}
+
         remaining: list[dict[str, Any]] = []
         for lot in account.get("open_lots", []):
-            px = float(close_map.get(lot["item_id"], lot.get("last_price", lot["entry_raw_price"])))
-            ret = (px * cm.sell_keep_ratio * float(lot["qty"]) - float(lot["cost_basis"])) / max(
+            sell_cmp = sell_cmp_map.get(str(lot["item_id"]))
+            best_sell_in = sell_cmp["best_sell_in_platform"] if sell_cmp else None
+            px = (
+                float(best_sell_in["sell_price"])
+                if best_sell_in
+                else float(close_map.get(lot["item_id"], lot.get("last_price", lot["entry_raw_price"])))
+            )
+            eff_sell_cm = (
+                CostModel(
+                    platform=str(best_sell_in["key"]),
+                    fee_rate=float(best_sell_in["sell_fee_rate"]),
+                    withdraw_fee_rate=0.0,
+                    half_spread=0.0,
+                    slippage=0.0,
+                    trade_lock_days=lock_days,
+                )
+                if best_sell_in
+                else cm
+            )
+            ret = (px * eff_sell_cm.sell_keep_ratio * float(lot["qty"]) - float(lot["cost_basis"])) / max(
                 float(lot["cost_basis"]), 1e-6
             )
             hold = (today - _parse_date(lot["entry_date"])).days
@@ -2173,25 +2206,30 @@ def mark_autopilot_live(
                 reason = "MAX_HOLD"
             if reason:
                 if today >= _parse_date(lot["unlock_date"]) and hold >= lock_days:
-                    net_proc, s_fee, trade = _execute_sell_lot(lot, today, px, cm, reason)
+                    net_proc, s_fee, trade = _execute_sell_lot(lot, today, px, eff_sell_cm, reason)
+                    if best_sell_in:
+                        trade["sell_platform"] = best_sell_in["platform"]
+                        trade["sell_platform_label"] = best_sell_in["label"]
+                        trade["sell_fee_rate"] = best_sell_in["sell_fee_rate"]
                     account["cash"] = round(float(account["cash"]) + net_proc, 2)
                     account["total_fees_paid"] = round(float(account["total_fees_paid"]) + s_fee, 2)
                     account["total_traded_notional"] = round(float(account["total_traded_notional"]) + net_proc, 2)
                     account["realized_pnl"] = round(float(account["realized_pnl"]) + float(trade["net_pnl"]), 2)
                     account["sell_count"] = int(account.get("sell_count", 0)) + 1
                     account.setdefault("closed_trades", []).append(trade)
-                    sells_today.append(f"{lot['item_id']}({reason} {trade['net_return']*100:+.1f}%)")
+                    plat_tag = f" [{best_sell_in['label']}卖]" if best_sell_in else ""
+                    sells_today.append(f"{lot['item_id']}({reason} {trade['net_return']*100:+.1f}%){plat_tag}")
                     if is_real_data:
                         rec_last = grouped.get(lot["item_id"], [None])[-1]
                         journal_entries.append(
                             _make_sell_journal_entry(
                                 account_mode="live_autopilot",
                                 cfg=cfg,
-                                trading_cm=cm,
+                                trading_cm=eff_sell_cm,
                                 lot=lot,
                                 trade=trade,
                                 exec_date=today.isoformat(),
-                                exec_price_basis="latest_real_close",
+                                exec_price_basis="steamdt_platform_best_sell" if best_sell_in else "latest_real_close",
                                 rec=rec_last,
                             )
                         )

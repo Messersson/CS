@@ -41,6 +41,7 @@ from .platform_compare import analyze_platform_quotes, compare_item_platforms, f
 from .training_manifest import build_training_data_inventory
 
 _NAMES_CACHE: tuple[float, dict[str, str]] | None = None
+_ITEMS_CACHE: dict[tuple[bool, int], tuple[float, list[dict[str, object]]]] = {}
 _NAMES_CACHE_TTL = 30.0
 from .secret_store import (
     clear_steamdt_api_key,
@@ -690,13 +691,29 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         remote = params.get("remote", ["0"])[0].lower() in {"1", "true", "yes", "on"}
         include_syn = params.get("include_synthetic", ["0"])[0].lower() in {"1", "true", "yes", "on"}
         limit = max(1, min(int(params.get("limit", [800])[0]), 1000))
-        items = available_items(
-            DEFAULT_DATA_FILE,
-            query=search,
-            include_remote=remote,
-            real_only=not include_syn,
-            limit=limit,
-        )
+        if not search and not remote:
+            ck = (not include_syn, limit)
+            now = time.monotonic()
+            cached = _ITEMS_CACHE.get(ck)
+            if cached is not None and (now - cached[0]) < _NAMES_CACHE_TTL:
+                items = cached[1]
+            else:
+                items = available_items(
+                    DEFAULT_DATA_FILE,
+                    query=search,
+                    include_remote=remote,
+                    real_only=not include_syn,
+                    limit=limit,
+                )
+                _ITEMS_CACHE[ck] = (now, items)
+        else:
+            items = available_items(
+                DEFAULT_DATA_FILE,
+                query=search,
+                include_remote=remote,
+                real_only=not include_syn,
+                limit=limit,
+            )
         self._send_json({"items": items, "count": len(items), "remote": remote, "query": search, "real_only": not include_syn})
 
     def _handle_forecast(self, query: str) -> None:

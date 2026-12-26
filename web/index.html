@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.12.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.14.0" />
   </head>
   <body>
     <!-- 顶部全局命令栏（替代占空间的侧栏） -->
@@ -1085,12 +1085,24 @@
             </table>
           </div>
           <h4 class="sub-head" style="margin-bottom:6px">分步长误差衰减（T+1 → T+H）</h4>
-          <div class="table-wrap">
+          <div class="table-wrap" style="margin-bottom:14px">
             <table>
               <thead>
                 <tr><th>步长</th><th class="is-num">样本数</th><th class="is-num">模型 MAPE</th><th class="is-num">基准 MAPE</th><th class="is-num">Edge</th><th class="is-num">偏差</th><th class="is-num">90% 覆盖</th></tr>
               </thead>
               <tbody id="trackerStepCurve"></tbody>
+            </table>
+          </div>
+          <div class="card-head" style="margin-bottom:6px">
+            <h4 class="sub-head" style="margin:0">7 大量化训练数据留存总览（自动喂给递归自优化）</h4>
+            <span class="card-sub" id="tkTrainInvTotal">合计 --</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>数据源</th><th>文件</th><th class="is-num">记录数</th><th class="is-num">体积</th><th>时间跨度</th><th>保留策略</th><th>状态</th></tr>
+              </thead>
+              <tbody id="tkTrainInvBody"><tr><td colspan="7" class="table-empty">正在读取训练数据留存清单...</td></tr></tbody>
             </table>
           </div>
         </article>
@@ -1283,6 +1295,6 @@
       </div>
     </div>
 
-    <script src="/assets/app.js?v=1.12.0"></script>
+    <script src="/assets/app.js?v=1.14.0"></script>
   </body>
 </html>

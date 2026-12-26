@@ -1465,9 +1465,12 @@ function renderBuyTable() {
     const vCls = m.verdict === "建议买入" ? "pill-up" : m.verdict === "可小额关注" ? "pill-warn" : m.verdict === "回避" ? "pill-live" : "";
     const pUp = Number(c.p_up || 0.5);
     const tip = `场内滚存(仅卖出费): ${signedPercent(c.net_return_fee_only ?? m.net)} | 一次性出金(+提现): ${signedPercent(c.net_return_fee_withdraw ?? m.net)} | 保守吃单(+价差滑点): ${signedPercent(c.net_return_conservative ?? m.net)}`;
+    const platRoute = (c.buy_platform_label && c.best_sell_platform_label)
+      ? `<span class="plat-badge plat-badge-out" style="margin-left:5px;font-size:9.5px" title="${escapeHtml(`最优买：${c.buy_platform_label} ${money(c.best_buy_price)} → 最优卖：${c.best_sell_platform_label}` + (c.vs_buff_save_out != null ? ` · 对比BUFF净省 ${Number(c.vs_buff_save_out) >= 0 ? "+" : ""}${money(c.vs_buff_save_out)}` : ""))}">${escapeHtml(c.buy_platform_label)}→${escapeHtml(c.best_sell_platform_label)}</span>`
+      : "";
     return `<tr>
       <td class="is-num">${idx + 1}</td>
-      <td><span class="clickable-item" data-buy-item="${escapeHtml(c.item_id)}" title="${escapeHtml(c.item_id)}">${escapeHtml(itemName(c.item_id))}</span></td>
+      <td><span class="clickable-item" data-buy-item="${escapeHtml(c.item_id)}" title="${escapeHtml(c.item_id)}">${escapeHtml(itemName(c.item_id))}</span>${platRoute}</td>
       <td><span class="pill" style="font-size:10px">${BUY_CAT_LABELS[c.category] || c.category || "--"}</span></td>
       <td class="is-num">${money(c.latest_price)}</td>
       <td class="is-num"><div class="pnl-bar-wrap"><span class="pnl-bar-track"><i style="width:${Math.min(100, Math.round(score))}%;background:${barCol}"></i></span><strong style="color:${barCol}">${score.toFixed(1)}</strong></div></td>
@@ -1744,10 +1747,30 @@ async function loadTracker() {
   if (bucket) qCmp.set("bucket", bucket);
   if (modelId) qCmp.set("model_id", modelId);
   try {
-    const [sumP, cmpP] = await Promise.all([
+    const [sumP, cmpP, retP] = await Promise.all([
       fetchJson(`/api/tracker/summary${qSum}`),
       fetchJson(`/api/tracker/compare?${qCmp.toString()}`),
+      fetchJson("/api/tracker/retention").catch(() => null),
     ]);
+    const inv = retP?.training_inventory || null;
+    if (inv && byId("tkTrainInvBody")) {
+      if (byId("tkTrainInvTotal")) {
+        byId("tkTrainInvTotal").textContent = `${inv.source_count || 0} 大数据源 · 合计 ${(Number(inv.total_size_kb || 0) / 1024).toFixed(2)} MB`;
+      }
+      byId("tkTrainInvBody").innerHTML = (inv.sources || []).map((s) => {
+        const span = (s.date_min || s.date_max) ? `${s.date_min || "--"} ~ ${s.date_max || "--"}` : "--";
+        const sizeTxt = Number(s.size_kb || 0) >= 1024 ? `${(Number(s.size_kb) / 1024).toFixed(2)} MB` : `${Number(s.size_kb || 0).toFixed(1)} KB`;
+        return `<tr>
+          <td><strong>${escapeHtml(s.label)}</strong></td>
+          <td><code style="font-size:11px">${escapeHtml(s.file)}</code></td>
+          <td class="is-num">${Number(s.rows || 0).toLocaleString()}</td>
+          <td class="is-num">${sizeTxt}</td>
+          <td>${escapeHtml(span)}</td>
+          <td>${escapeHtml(s.retention || "--")}</td>
+          <td><span class="pill ${Number(s.rows || 0) > 0 ? "pill-brand" : ""}" style="font-size:10px">${Number(s.rows || 0) > 0 ? "持续留存" : "待积累"}</span></td>
+        </tr>`;
+      }).join("");
+    }
     const tk = sumP.tracking || {};
     const ret = tk.retention || {};
     const bKey = bucket || "real";
