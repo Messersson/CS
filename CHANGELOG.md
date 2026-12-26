@@ -9,6 +9,15 @@
 
 ---
 
+## [1.26.0] - 2026-12-26
+
+### 新增（Docker 网页一键更新 · 方案二：宿主机轻量安全更新代理）
+- **宿主机轻量更新代理 `deploy/host_updater.py`**：零第三方依赖、零 `docker.sock` 挂载；默认仅监听 `127.0.0.1` 或 Docker 网桥 `docker0`（默认端口 `8766`），强制校验 `HOST_UPDATER_TOKEN`（≥16 位随机密钥，`hmac.compare_digest` 恒定时间比对），只执行固定 `deploy/update.sh`，内置串行锁（`409` 防并发）与冷却期（`429` 防连点），返回 `202 Accepted` 后台重建容器。
+- **一键安装脚本与 systemd 服务模板**：新增 `deploy/install_host_updater.sh` 与 `deploy/cs-quant-updater.service`；`.env.example` 与 `docker-compose.yml` 补充说明与 `host.docker.internal:host-gateway`；`.gitignore` 新增 `.host_updater.env`。
+- **应用内更新器联动**（`src/cs_quant/updater.py`）：在无 `.git` / 无 `git` 的容器环境中，若配置了 `HOST_UPDATE_WEBHOOK_URL` 与 `HOST_UPDATE_WEBHOOK_TOKEN`，`check_for_updates()` 与 `apply_update()` 自动转调宿主机安全更新代理，网页点击 **`立即更新`** 即可完成拉取与容器重建（绝不回显密钥）。
+
+---
+
 ## [1.25.0] - 2026-12-26
 
 ### 新增与完善（模拟实盘自动跟随接线 + 真实账户对账/回写前端界面）

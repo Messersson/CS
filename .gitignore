@@ -1,6 +1,7 @@
 # Secrets & API keys (NEVER commit)
 .env
 .env.*
+.host_updater.env
 !.env.example
 data/steamdt_api_key.txt
 data/steamdt_api_key.enc

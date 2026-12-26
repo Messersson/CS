@@ -1,0 +1,17 @@
+[Unit]
+Description=CS QUANT PRO Host Updater Webhook Daemon (Zero Docker Socket)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/cs-quant
+# 从宿主机专属环境变量文件读取 HOST_UPDATER_TOKEN（chmod 600）
+EnvironmentFile=/opt/cs-quant/.host_updater.env
+ExecStart=/usr/bin/python3 /opt/cs-quant/deploy/host_updater.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

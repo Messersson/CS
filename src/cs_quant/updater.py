@@ -32,6 +32,20 @@ GITHUB_TAGS_API = "https://api.github.com/repos/Messersson/CS/tags?per_page=20"
 GITHUB_MAIN_COMMIT_API = "https://api.github.com/repos/Messersson/CS/commits/main"
 
 
+def _host_updater_config() -> tuple[str, str]:
+    """读取可选的宿主机轻量更新代理配置（方案二：零 docker.sock 挂载）。"""
+    url = os.environ.get("HOST_UPDATE_WEBHOOK_URL", "").strip()
+    token = os.environ.get("HOST_UPDATE_WEBHOOK_TOKEN", "").strip()
+    if not (url.startswith("http://") or url.startswith("https://")) or len(token) < 16:
+        return "", ""
+    return url, token
+
+
+def host_updater_configured() -> bool:
+    url, token = _host_updater_config()
+    return bool(url and token)
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -101,6 +115,7 @@ def get_local_version_info() -> dict[str, Any]:
         "has_git": has_git,
         "dirty": dirty,
         "repo_url": repo_url,
+        "host_updater_configured": host_updater_configured(),
     }
 
 
@@ -240,7 +255,10 @@ def check_for_updates() -> dict[str, Any]:
     if has_release_update:
         utype = "release"
         if not use_git_ls:
-            msg = f"发现新版本 {latest_tag}（当前 v{cur_ver}）— 当前环境为 Docker/无 git 部署，请在宿主机执行：git pull && docker compose up -d --build"
+            if local.get("host_updater_configured"):
+                msg = f"发现新版本 {latest_tag}（当前 v{cur_ver}），可点击「立即更新」（经宿主机安全更新代理自动重建容器）"
+            else:
+                msg = f"发现新版本 {latest_tag}（当前 v{cur_ver}）— 当前环境为 Docker/无 git 部署，请在宿主机执行：git pull && docker compose up -d --build（或部署宿主机更新代理 deploy/install_host_updater.sh）"
         else:
             msg = f"发现新版本 {latest_tag}（当前 v{cur_ver}），可点击「立即更新」"
     elif has_commit_update:
@@ -289,13 +307,71 @@ def _schedule_process_restart(delay_sec: float = 1.2) -> None:
     threading.Thread(target=_do_restart, name="cs-quant-self-restart", daemon=True).start()
 
 
-def apply_update(*, restart: bool = True) -> dict[str, Any]:
-    local = get_local_version_info()
-    if not local["has_git"] or not shutil.which("git"):
+def _trigger_host_updater(url: str, token: str, local: dict[str, Any]) -> dict[str, Any]:
+    """向宿主机轻量更新代理发送受 Bearer Token 保护的更新触发请求（绝不回显密钥）。"""
+    req = Request(
+        url,
+        data=b"{}",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {token}",
+            "User-Agent": f"cs-skin-quant/{local.get('current_version', __version__)}",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(req, timeout=12) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(raw) if raw.strip() else {}
+            ok = 200 <= resp.status < 300 and bool(data.get("ok", True))
+            return {
+                "ok": ok,
+                "updated": ok,
+                "mode": "host_webhook",
+                "restart_scheduled": ok,
+                "message": str(
+                    data.get("message")
+                    or "已通知宿主机更新代理拉取代码并重建容器，预计 30~90 秒后自动恢复，请稍后刷新页面"
+                ),
+                **local,
+            }
+    except HTTPError as exc:
+        err_msg = ""
+        try:
+            body = json.loads(exc.read().decode("utf-8", errors="replace"))
+            err_msg = str(body.get("message") or body.get("error") or "")
+        except Exception:
+            err_msg = ""
+        if exc.code in {401, 403}:
+            msg = "宿主机更新代理鉴权失败（请核对 .env 中的 HOST_UPDATE_WEBHOOK_TOKEN 与宿主机 .host_updater.env 是否一致）"
+        elif exc.code == 409:
+            msg = err_msg or "宿主机正在执行更新重建，请稍候再刷新查看"
+        elif exc.code == 429:
+            msg = err_msg or "更新请求过于频繁，请稍后再试"
+        else:
+            msg = f"宿主机更新代理返回 HTTP {exc.code}{('：' + err_msg) if err_msg else ''}"
+        return {"ok": False, "updated": False, "mode": "host_webhook", "message": msg, **local}
+    except (URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        safe_err = str(exc).replace(token, "***")[:160]
         return {
             "ok": False,
             "updated": False,
-            "message": "当前运行环境不含 .git 或未安装 git（如 Docker 容器），请在宿主机执行：git pull && docker compose up -d --build",
+            "mode": "host_webhook",
+            "message": f"无法连接宿主机更新代理（请确认 cs-quant-updater 服务已启动且网络可达）：{safe_err}",
+            **local,
+        }
+
+
+def apply_update(*, restart: bool = True) -> dict[str, Any]:
+    local = get_local_version_info()
+    if not local["has_git"] or not shutil.which("git"):
+        hook_url, hook_token = _host_updater_config()
+        if hook_url and hook_token:
+            return _trigger_host_updater(hook_url, hook_token, local)
+        return {
+            "ok": False,
+            "updated": False,
+            "message": "当前运行环境不含 .git 或未安装 git（如 Docker 容器），请在宿主机执行：git pull && docker compose up -d --build（或在宿主机运行 sudo bash deploy/install_host_updater.sh 启用网页一键重建）",
             **local,
         }
     if local["dirty"]:
