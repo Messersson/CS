@@ -190,8 +190,17 @@ function applyTheme(theme) {
   scheduleRedrawAll();
 }
 
-async function fetchJson(url) {
-  const res = await fetch(url);
+async function fetchJson(url, _retried = false) {
+  let res;
+  try {
+    res = await fetch(url);
+  } catch (err) {
+    if (!_retried && /failed to fetch|networkerror/i.test(String(err?.message || err))) {
+      await new Promise((r) => setTimeout(r, 900));
+      return fetchJson(url, true);
+    }
+    throw new Error("连接中断或服务正在重启，请稍候点击刷新重试");
+  }
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
   return payload;
