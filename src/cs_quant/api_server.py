@@ -36,6 +36,7 @@ from .ai_autopilot import (
 )
 from .market_boards import evaluate_board_forecasts
 from .market_overview import fetch_broad_market_index, get_market_overview
+from .platform_compare import analyze_platform_quotes, compare_item_platforms, fetch_batch_platform_quotes
 from .secret_store import (
     clear_steamdt_api_key,
     get_steamdt_key_status,
@@ -292,6 +293,17 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"overview": get_market_overview(refresh=ref, top_n=10)})
             elif parsed.path == "/api/market/boards/history":
                 self._send_json({"tracking": evaluate_board_forecasts()})
+            elif parsed.path == "/api/market/platform-compare":
+                params = parse_qs(parsed.query)
+                item = unquote(params.get("item", [""])[0]).strip()
+                if not item:
+                    raise ValueError("item parameter is required")
+                ref = params.get("refresh", ["0"])[0] in {"1", "true", "yes", "on"}
+                try:
+                    exp_r = float(params.get("exp_ret", ["0"])[0])
+                except (TypeError, ValueError):
+                    exp_r = 0.0
+                self._send_json({"compare": compare_item_platforms(item, expected_return=exp_r, refresh=ref)})
             elif parsed.path == "/api/steamdt/config":
                 self._send_json({"ok": True, "steamdt": get_steamdt_key_status()})
             elif parsed.path == "/api/market/buy-ranking":
@@ -345,6 +357,15 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/steamdt/config/delete":
                 status = clear_steamdt_api_key()
                 self._send_json({"ok": True, "steamdt": status})
+            elif parsed.path == "/api/market/platform-compare/batch":
+                items_in = body.get("items") or []
+                if not isinstance(items_in, list):
+                    raise ValueError("items must be a list")
+                clean_ids = [str(x).strip() for x in items_in if str(x).strip()][:50]
+                ref = bool(body.get("refresh", False))
+                raw_map = fetch_batch_platform_quotes(clean_ids, refresh=ref)
+                out_map = {iid: analyze_platform_quotes(iid, raw_map.get(iid, [])) for iid in clean_ids}
+                self._send_json({"ok": True, "results": out_map})
             elif parsed.path == "/api/steamdt/test":
                 st = get_steamdt_key_status()
                 if not st.get("configured"):

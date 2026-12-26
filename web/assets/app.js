@@ -2457,8 +2457,13 @@ function renderAutopilot(ap, mode = "sim") {
       awEl.title = `若不提现，当前场内（现金+饰品）+ 钱包合计 ${money(inPlatWithWalletEq)}；累计充入 ${money(totalDep)}`;
     } else {
       const cls = cashOutPnl > 0 ? "is-up" : cashOutPnl < 0 ? "is-down" : "";
+      const estSellFeeOnly = Number(s.liquidation_trade_fee || 0) + Number(s.liquidation_slippage || 0);
+      const wRateEff = Number(s.withdraw_fee_rate ?? w?.withdraw_fee_rate ?? 0);
+      const invAfterSell = Math.max(0, invVal - estSellFeeOnly);
+      const invWFee = invAfterSell * wRateEff;
+      const idleCashWFee = cashVal * wRateEff;
       awEl.innerHTML = `提现后净盈亏 <b class="${cls}">${cashOutPnl >= 0 ? "+" : ""}${money(cashOutPnl)} (${signedPercent(cashOutRet)})</b>`;
-      awEl.title = `假设此刻全部卖出并提现至钱包预计到手 ${money(cashOutWithWalletEq)}（已含在仓预计卖出费 ${money(estExitFeeTip)} + 剩余提现费 ${money(s.withdraw_fee)} + 已实付提现费 ${money(paidWFee)}）`;
+      awEl.title = `假设全部卖出并全额提现至钱包预计到手 ${money(cashOutWithWalletEq)}（在仓卖出费 ${money(estSellFeeOnly)} + 饰品部分提现费 ${money(invWFee)} + 闲置现金提现费 ${money(idleCashWFee)} + 已实付提现费 ${money(paidWFee)}）`;
     }
   }
 
@@ -2467,7 +2472,9 @@ function renderAutopilot(ap, mode = "sim") {
   exEl.className = `kpi-value ${shownExcess > 0 ? "is-up" : shownExcess < 0 ? "is-down" : ""}`;
   byId("apTileAlpha").className = `kpi-tile ${shownExcess > 0 ? "tone-up" : shownExcess < 0 ? "tone-down" : ""}`;
   byId("apBenchReturn").textContent = `基准 ${signedPercent(shownBenchRet)}`;
-  byId("apCagrFoot").textContent = `年化 CAGR ${signedPercent(s.cagr)}`;
+  byId("apCagrFoot").textContent = Number(s.trading_days || 0) < 30
+    ? `运行 ${s.trading_days ?? 0} 天（不足 30 天不外推年化）`
+    : `年化 CAGR ${signedPercent(s.cagr)}`;
 
   byId("apMaxDdBadge").textContent = `最大回撤 ${percent(s.max_drawdown)}`;
   byId("apSharpeSortino").textContent = `${fixed(s.sharpe, 2)} / ${fixed(s.sortino, 2)}`;
@@ -3670,6 +3677,60 @@ async function loadMarketOverview(refresh = false) {
   } catch (_) {}
 }
 
+async function loadPlatformCompare(itemId, expectedReturn = 0, refresh = false) {
+  const body = byId("platCmpBody");
+  if (!body || !itemId) return;
+  try {
+    const q = new URLSearchParams({ item: itemId, exp_ret: String(expectedReturn || 0), refresh: refresh ? "1" : "0" });
+    const res = await fetchJson(`/api/market/platform-compare?${q.toString()}`);
+    const cmp = res?.compare;
+    if (!cmp || !cmp.available) {
+      if (byId("platCmpBestBuy")) byId("platCmpBestBuy").textContent = "--";
+      if (byId("platCmpBestBuySub")) byId("platCmpBestBuySub").textContent = cmp?.message || "暂无多平台报价";
+      if (byId("platCmpBestSellIn")) byId("platCmpBestSellIn").textContent = "--";
+      if (byId("platCmpBestSellOut")) byId("platCmpBestSellOut").textContent = "--";
+      if (byId("platCmpSaveBuff")) byId("platCmpSaveBuff").textContent = "--";
+      body.innerHTML = `<tr><td colspan="8" class="table-empty">${escapeHtml(cmp?.message || "暂无有效多平台实时在售报价（请稍后重试或检查 SteamDT 密钥）")}</td></tr>`;
+      return;
+    }
+    const bb = cmp.best_buy, bi = cmp.best_sell_in_platform, bo = cmp.best_sell_cash_out;
+    if (byId("platCmpBestBuy")) byId("platCmpBestBuy").textContent = `${bb.label} ${money(bb.sell_price)}`;
+    if (byId("platCmpBestBuySub")) byId("platCmpBestBuySub").textContent = `在售 ${bb.sell_count} 件 · 买入 0% 手续费`;
+    if (byId("platCmpBestSellIn")) byId("platCmpBestSellIn").textContent = `${bi.label} ${money(bi.in_platform_net_sell)}`;
+    if (byId("platCmpBestSellInSub")) byId("platCmpBestSellInSub").textContent = `挂单 ${money(bi.sell_price)} · 扣卖出费 ${percent(bi.sell_fee_rate, 1)}`;
+    if (byId("platCmpBestSellOut")) byId("platCmpBestSellOut").textContent = `${bo.label} ${money(bo.cash_out_net_sell)}`;
+    if (byId("platCmpBestSellOutSub")) byId("platCmpBestSellOutSub").textContent = `卖出+提现 ${percent(bo.withdraw_fee_rate, 1)} 后实到`;
+    const svOut = Number(cmp.vs_buff_save_cash_out || 0);
+    const svIn = Number(cmp.vs_buff_save_in_platform || 0);
+    const svEl = byId("platCmpSaveBuff");
+    if (svEl) {
+      svEl.textContent = `${svOut >= 0 ? "+" : ""}${money(svOut)}`;
+      svEl.className = svOut > 0 ? "is-up" : svOut < 0 ? "is-down" : "";
+    }
+    if (byId("platCmpSaveSub")) byId("platCmpSaveSub").textContent = `场内口径省 ${svIn >= 0 ? "+" : ""}${money(svIn)} · T+7 提示`;
+    if (byId("platCmpSub")) byId("platCmpSub").textContent = `${itemName(itemId)} · ${cmp.note || ""}`;
+
+    body.innerHTML = (cmp.platforms || []).map((p) => {
+      const tags = [
+        p.is_best_buy ? `<span class="plat-badge plat-badge-buy">最优买</span>` : "",
+        p.is_best_sell_in ? `<span class="plat-badge plat-badge-sell">卖出最优</span>` : "",
+        p.is_best_sell_out ? `<span class="plat-badge plat-badge-out">提现最优</span>` : "",
+        !p.cashable ? `<span class="card-sub">不可提现</span>` : "",
+      ].filter(Boolean).join("");
+      return `<tr>
+        <td><strong>${escapeHtml(p.label)}</strong></td>
+        <td class="is-num">${money(p.sell_price)}</td>
+        <td class="is-num">${p.sell_count}</td>
+        <td class="is-num">${percent(p.sell_fee_rate, 2)}</td>
+        <td class="is-num">${money(p.in_platform_net_sell)}</td>
+        <td class="is-num">${p.cashable ? percent(p.withdraw_fee_rate, 2) : "--"}</td>
+        <td class="is-num"><strong>${p.cashable ? money(p.cash_out_net_sell) : "--"}</strong></td>
+        <td>${tags || `<span class="card-sub">${escapeHtml(p.note || "")}</span>`}</td>
+      </tr>`;
+    }).join("");
+  } catch (_) {}
+}
+
 function setSteamdtNotice(msg, ok = true) {
   const el = byId("steamdtKeyNotice");
   if (!el) return;
@@ -3785,6 +3846,12 @@ async function init() {
   applyTheme(state.theme);
   updateLangButton();
   wireEvents();
+  byId("platCmpRefreshBtn")?.addEventListener("click", () => {
+    loadPlatformCompare(byId("itemSelect")?.value || "", 0, true);
+  });
+  byId("itemSelect")?.addEventListener("change", () => {
+    loadPlatformCompare(byId("itemSelect")?.value || "", 0, false);
+  });
   initSteamdtKeyModal();
   document.querySelectorAll("[data-mover-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3825,6 +3892,7 @@ async function init() {
     loadSteamdtKeyStatus();
     loadMarketOverview(false);
     await runForecast();
+    loadPlatformCompare(byId("itemSelect")?.value || "", 0, false);
   } catch (err) {
     setStatus("连接失败");
     renderBanner("warningBox", "初始化失败", err.message || String(err));

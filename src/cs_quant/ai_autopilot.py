@@ -2349,9 +2349,35 @@ def step_autopilot_live(
             t = _price_tier_bucket(float(lot.get("last_price", lot["entry_raw_price"])))
             held_tier_counts[t] = held_tier_counts.get(t, 0) + 1
 
+        # 多平台实时智能比价（仅在 auto_best 且真实行情模式下调用官方 batch 接口，限流自动回退本地缓存）
+        plat_cmp_map: dict[str, dict[str, Any]] = {}
+        buy_close_map = dict(close_map)
+        if is_real_data and cfg.platform == "auto_best" and candidates:
+            try:
+                from .platform_compare import analyze_platform_quotes, fetch_batch_platform_quotes
+
+                top_cands = sorted(
+                    candidates,
+                    key=lambda kv: max(0.0, float(kv[1]["exp_ret"])) * max(0.05, float(kv[1]["edge"])),
+                    reverse=True,
+                )[:40]
+                raw_batch = fetch_batch_platform_quotes([iid for iid, _ in top_cands])
+                for iid, sc in top_cands:
+                    cmp = analyze_platform_quotes(
+                        iid,
+                        raw_batch.get(iid, []),
+                        expected_return=float(sc.get("exp_ret") or 0.0),
+                    )
+                    if cmp.get("available") and cmp.get("best_buy"):
+                        plat_cmp_map[iid] = cmp
+                        buy_close_map[iid] = float(cmp["best_buy"]["sell_price"])
+            except Exception:
+                plat_cmp_map = {}
+                buy_close_map = dict(close_map)
+
         plan_targets = _plan_diversified_buys(
             candidates,
-            close_map,
+            buy_close_map,
             held_tier_counts,
             cfg,
             cm,
@@ -2363,7 +2389,12 @@ def step_autopilot_live(
             tiers_hit: set[str] = set()
             total_units = 0
             for iid, sc, planned_target, p_tier, planned_qty in plan_targets:
-                raw_px = float(close_map[iid])
+                cmp = plat_cmp_map.get(iid)
+                buy_plat_label = (cmp["best_buy"]["label"] if cmp else cfg.platform.upper())
+                buy_plat_code = (cmp["best_buy"]["platform"] if cmp else cfg.platform.upper())
+                sell_in_plat = (cmp["best_sell_in_platform"] if cmp else None)
+                sell_out_plat = (cmp["best_sell_cash_out"] if cmp else None)
+                raw_px = float(buy_close_map[iid])
                 exec_px = raw_px * cm.buy_cost_multiplier
                 cash_before = float(account["cash"])
                 target = min(planned_target, cash_before)
@@ -2393,6 +2424,13 @@ def step_autopilot_live(
                     "price_tier": p_tier,
                     "price_tier_label": PRICE_TIER_LABELS.get(p_tier, p_tier),
                     "diversify_tiers": cfg.diversify_tiers,
+                    "buy_platform": buy_plat_code,
+                    "buy_platform_label": buy_plat_label,
+                    "best_sell_platform": sell_in_plat["platform"] if sell_in_plat else None,
+                    "best_sell_cash_out_platform": sell_out_plat["platform"] if sell_out_plat else None,
+                    "est_sell_fee_rate": sell_in_plat["sell_fee_rate"] if sell_in_plat else cm.fee_rate,
+                    "est_withdraw_fee_rate": sell_out_plat["withdraw_fee_rate"] if sell_out_plat else withdraw_rate,
+                    "vs_buff_save_cash_out": cmp["vs_buff_save_cash_out"] if cmp else None,
                     "target_budget": round(target, 2),
                     "portfolio_weight_pct": round(cost_basis / max(equity, 1e-6), 4),
                     "cash_before": round(cash_before, 2),
@@ -2408,7 +2446,9 @@ def step_autopilot_live(
                     "quote_date": as_of.isoformat(),
                     "entry_date": today.isoformat(),
                     "unlock_date": unlock.isoformat(),
-                    "price_source": "steamdt_real_kline_latest_close",
+                    "price_source": f"steamdt_platform_{buy_plat_code.lower()}" if cmp else "steamdt_real_kline_latest_close",
+                    "buy_platform": buy_plat_code,
+                    "best_sell_platform": sell_out_plat["platform"] if sell_out_plat else None,
                     "qty": qty,
                     "entry_raw_price": round(raw_px, 2),
                     "entry_exec_price": round(exec_px, 2),
@@ -2418,12 +2458,13 @@ def step_autopilot_live(
                     "entry_prob": sc["p_up"],
                     "price_tier": p_tier,
                     "price_tier_label": PRICE_TIER_LABELS.get(p_tier, p_tier),
-                    "entry_reason": f"[{PRICE_TIER_LABELS.get(p_tier, p_tier)}] P(UP)={float(sc['p_up'])*100:.1f}% · {sc['driver']}",
+                    "entry_reason": f"[{PRICE_TIER_LABELS.get(p_tier, p_tier)} · {buy_plat_label}买] P(UP)={float(sc['p_up'])*100:.1f}% · {sc['driver']}",
                     "entry_analysis": analysis,
                     "entry_features": sc.get("features") or [],
                 }
                 account["open_lots"].append(new_lot)
-                buys_today.append(f"{iid}×{qty}@{raw_px:.0f}")
+                route_tag = f" [{buy_plat_code}→{sell_out_plat['platform']}]" if (cmp and sell_out_plat) else ""
+                buys_today.append(f"{iid}×{qty}@{raw_px:.0f}{route_tag}")
                 if is_real_data:
                     rec_last = grouped.get(iid, [None])[-1]
                     journal_entries.append(

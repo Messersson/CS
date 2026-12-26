@@ -2227,6 +2227,73 @@ tbody tr:hover td {
   color: var(--ink-soft);
 }
 
+/* ---- Cross-Platform Real-Time Compare Card ---- */
+
+.plat-cmp-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 980px) {
+  .plat-cmp-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.plat-cmp-kpi {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.plat-cmp-kpi > span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.plat-cmp-kpi > b {
+  font-size: 13.5px;
+  font-family: var(--font-mono);
+  color: var(--ink);
+}
+
+.plat-cmp-kpi > small {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.plat-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  margin-right: 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.plat-badge-buy {
+  background: rgba(59, 130, 246, 0.16);
+  color: #60a5fa;
+  border: 1px solid rgba(59, 130, 246, 0.4);
+}
+
+.plat-badge-sell {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+.plat-badge-out {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
 @media (max-width: 1120px) {
   .mkt-overview-strip {
     grid-template-columns: minmax(0, 1fr);

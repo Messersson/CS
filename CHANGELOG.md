@@ -9,6 +9,18 @@
 
 ---
 
+## [1.11.0] - 2026-12-26
+
+### 新增与优化（Added / Improved）
+- **各平台实时智能比价引擎（买入 0% · 综合卖出交易费与提现费）**：
+  - 新增 `src/cs_quant/platform_compare.py`，对接 SteamDT 官方 `/open/cs2/v1/price/single` 与 `/open/cs2/v1/price/batch` 接口（10 分钟内存+磁盘缓存 `data/steamdt_platform_quotes.json`，已 gitignore），实时对比 `BUFF / 悠悠有品 / C5 / HaloSkins / CSFloat / Steam` 真实最低在售价与在售库存；
+  - 自动选出 **`推荐买入平台`**（最低有库存价）、**`最优卖出（场内滚存，仅扣卖出费）`**、**`最优卖出（提现到手，扣卖出费+提现费）`**，并计算对比 BUFF 买卖的净省金额（Steam 余额不可提现，仅作参考不作为卖出目标）；
+  - 新增 `GET /api/market/platform-compare` 与 `POST /api/market/platform-compare/batch` 接口；在 `总览` 新增 **`跨平台实时智能比价`** 面板与实时明细表；
+  - `AI 托管` 在 `auto_best` 模式下自动批量调用多平台比价，按最优平台真实在售价买入并记录 `buy_platform → best_sell_platform` 路径；
+  - 优化 `AI 托管` 展示细节：运行不足 30 天时不再外推年化 CAGR；`提现后净盈亏` 悬停拆分 `饰品提现费` 与 `闲置现金提现费`。
+
+---
+
 ## [1.10.2] - 2026-12-25
 
 ### 修复（Fixed）
