@@ -1513,15 +1513,33 @@ function wireEvents() {
   byId("themeToggleBtn")?.addEventListener("click", () => applyTheme(state.theme === "dark" ? "light" : "dark"));
   byId("runForecastBtn")?.addEventListener("click", runForecast);
   byId("itemSelect")?.addEventListener("change", runForecast);
-  byId("horizonSelect")?.addEventListener("change", () => {
+  const syncHorizonControls = (val, sourceEl) => {
+    const master = byId("horizonSelect");
+    if (master && master !== sourceEl) master.value = val;
+    document.querySelectorAll("[data-sync-horizon]").forEach((el) => {
+      if (el !== sourceEl) el.value = val;
+    });
     state.buyLoaded = false;
-    runForecast();
     if (state.view === "buy") runBuyRanking();
+    else runForecast();
+  };
+  const syncPlatformControls = (val, sourceEl) => {
+    const master = byId("platformSelect");
+    if (master && master !== sourceEl) master.value = val;
+    document.querySelectorAll("[data-sync-platform]").forEach((el) => {
+      if (el !== sourceEl) el.value = val;
+    });
+    state.buyLoaded = false;
+    if (state.view === "buy") runBuyRanking();
+    else if (state.view === "overview") runForecast();
+  };
+  byId("horizonSelect")?.addEventListener("change", (e) => syncHorizonControls(e.target.value, e.target));
+  byId("platformSelect")?.addEventListener("change", (e) => syncPlatformControls(e.target.value, e.target));
+  document.querySelectorAll("[data-sync-horizon]").forEach((el) => {
+    el.addEventListener("change", (e) => syncHorizonControls(e.target.value, e.target));
   });
-  byId("platformSelect")?.addEventListener("change", () => {
-    state.buyLoaded = false;
-    runForecast();
-    if (state.view === "buy") runBuyRanking();
+  document.querySelectorAll("[data-sync-platform]").forEach((el) => {
+    el.addEventListener("change", (e) => syncPlatformControls(e.target.value, e.target));
   });
   byId("liveToggle")?.addEventListener("change", runForecast);
   byId("itemSearch")?.addEventListener("input", (e) => {

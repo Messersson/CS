@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.36.3" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.36.4" />
   </head>
   <body>
     <!-- SkinPan 风格简洁顶部导航栏（56px） -->
@@ -475,6 +475,26 @@
             <button id="buyRefreshBtn" class="btn btn-primary" type="button">刷新榜单</button>
           </div>
           <div class="toolbar-row" style="margin-bottom:12px">
+            <label><span>预测周期</span>
+              <select class="ctrl-select" data-sync-horizon title="与单品分析同步的预测与持有周期">
+                <option value="3">3 天</option>
+                <option value="7">7 天</option>
+                <option value="14" selected>14 天</option>
+                <option value="30">30 天</option>
+                <option value="60">60 天</option>
+              </select>
+            </label>
+            <label><span>平台费率</span>
+              <select class="ctrl-select" data-sync-platform title="与单品分析同步的交易平台费率口径">
+                <option value="buff">BUFF (2.5%)</option>
+                <option value="buff_withdraw">BUFF+提现</option>
+                <option value="youpin">悠悠 (2.0%)</option>
+                <option value="csfloat">CSFloat</option>
+                <option value="c5">C5GAME</option>
+                <option value="steam">Steam (~15%)</option>
+                <option value="otc_low">自有 (1.0%)</option>
+              </select>
+            </label>
             <label><span>成本口径</span>
               <select id="buyCostMode" class="ctrl-select">
                 <option value="fee_only" selected>仅卖出手续费（场内滚存）</option>
@@ -641,6 +661,26 @@
               </select>
             </label>
             <label><span>初始资产 (¥)</span><input id="btCapital" class="ctrl-input" type="number" placeholder="请输入资产金额" min="100" step="100" style="width:130px" /></label>
+            <label><span>回测周期</span>
+              <select class="ctrl-select" data-sync-horizon title="与单品分析同步的策略周期">
+                <option value="3">3 天</option>
+                <option value="7">7 天</option>
+                <option value="14" selected>14 天</option>
+                <option value="30">30 天</option>
+                <option value="60">60 天</option>
+              </select>
+            </label>
+            <label><span>平台费率</span>
+              <select class="ctrl-select" data-sync-platform title="与单品分析同步的交易平台费率口径">
+                <option value="buff">BUFF (2.5%)</option>
+                <option value="buff_withdraw">BUFF+提现</option>
+                <option value="youpin">悠悠 (2.0%)</option>
+                <option value="csfloat">CSFloat</option>
+                <option value="c5">C5GAME</option>
+                <option value="steam">Steam (~15%)</option>
+                <option value="otc_low">自有 (1.0%)</option>
+              </select>
+            </label>
             <label><span>熔断回撤 (%)</span><input id="btMaxDD" class="ctrl-input" type="number" value="15" min="3" max="80" /></label>
           </div>
           <div id="btWarnings" class="alert-banner" style="display:none;margin-bottom:12px"></div>
@@ -682,6 +722,15 @@
               <span class="card-sub" id="paperKillStatus">加载中...</span>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <select class="ctrl-select" data-sync-platform title="下单与重置账户使用的平台费率口径">
+                <option value="buff">BUFF (2.5%)</option>
+                <option value="buff_withdraw">BUFF+提现</option>
+                <option value="youpin">悠悠 (2.0%)</option>
+                <option value="csfloat">CSFloat</option>
+                <option value="c5">C5GAME</option>
+                <option value="steam">Steam (~15%)</option>
+                <option value="otc_low">自有 (1.0%)</option>
+              </select>
               <input id="paperResetCapital" class="ctrl-input" type="number" min="100" step="100" placeholder="重置资产 (¥)" style="width:132px" title="重置模拟账户时使用的初始资产金额" />
               <button id="paperMtmButton" class="btn btn-ghost" type="button">更新净值</button>
               <button id="paperResetButton" class="btn btn-ghost" type="button">重置账户</button>
@@ -1782,6 +1831,6 @@
     <script src="/assets/js/forecast.js?v=1.36.0"></script>
     <script src="/assets/js/autopilot.js?v=1.36.0"></script>
     <script src="/assets/js/realdesk.js?v=1.36.0"></script>
-    <script src="/assets/app.js?v=1.36.3"></script>
+    <script src="/assets/app.js?v=1.36.4"></script>
   </body>
 </html>
