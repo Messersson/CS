@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.36.5" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.37.0" />
   </head>
   <body>
     <!-- SkinPan 风格简洁顶部导航栏（56px） -->
@@ -52,6 +52,7 @@
             <div class="sys-pop-row"><span>模型校准</span><span class="pill pill-brand" id="optVersionPill">闭环校准 v--</span></div>
             <div class="sys-pop-actions">
               <button type="button" class="ver-pill steamdt-key-pill" id="steamdtKeyOpenBtn" title="加密配置 SteamDT OpenAPI 密钥（保存后不可还原查看）">API 密钥</button>
+              <button type="button" class="ver-pill ver-pill-repo" id="sysAiConfigBtn" title="配置与管理用于 AI 预测的多个大模型服务商">AI 模型</button>
             </div>
           </div>
         </div>
@@ -269,7 +270,17 @@
                   <input id="showHistory30mToggle" type="checkbox" checked />
                   <span>历史30m预测<span id="history30mCount"></span></span>
                 </label>
-                <select id="aiModelQuickSelect" class="ctrl-select" style="height:26px;font-size:11.5px;max-width:195px" title="选择用于 AI 预测的已配置大模型" data-sync-llm-profile></select>
+                <div class="ai-multi-wrap" id="aiMultiWrap">
+                  <button id="aiMultiBtn" class="btn btn-ghost" style="height:26px;padding:0 10px;font-size:11.5px" type="button" aria-expanded="false" title="可勾选多个已配置 AI 大模型并发预测并叠加对比">AI 模型 (0) ▾</button>
+                  <div id="aiMultiMenu" class="ai-multi-menu" hidden>
+                    <div class="ai-multi-head">
+                      <span>勾选参与预测的大模型</span>
+                      <button id="aiMultiSelectAllBtn" class="btn-link" type="button">全选</button>
+                    </div>
+                    <div id="aiMultiList" class="ai-multi-list"></div>
+                    <button id="aiMultiManageBtn" class="btn btn-ghost" style="width:100%;height:26px;font-size:11.5px;margin-top:6px" type="button">＋ 配置 / 管理模型...</button>
+                  </div>
+                </div>
                 <button id="aiPredictBtn" class="btn ai-predict-btn" style="height:26px;padding:0 11px;font-size:11.5px" type="button">✦ AI 预测</button>
                 <button id="chartReset" class="btn btn-ghost" style="height:26px;padding:0 10px;font-size:11px" type="button" hidden>复位</button>
               </div>
@@ -288,6 +299,8 @@
                   <button id="aiRepClearBtn" class="btn btn-ghost" style="height:24px;padding:0 8px;font-size:11px" type="button">清除 AI 曲线</button>
                 </div>
               </div>
+              <div id="aiRepTabs" class="ai-rep-tabs" hidden></div>
+              <div id="aiRepFailed" class="ai-rep-failed" hidden></div>
               <div class="grid-auto-stats" style="margin-bottom:10px">
                 <div class="stat-box"><span>AI 动作结论</span><b id="aiRepAction">--</b></div>
                 <div class="stat-box"><span>AI 目标价 / 毛涨跌</span><b id="aiRepTarget">--</b></div>
@@ -1597,52 +1610,25 @@
         </article>
       </section>
 
-      <!-- ==================== 9. 智能体（AI 大模型与 vn.py） ==================== -->
+      <!-- ==================== 9. AI 设置（精简：专注多模型服务商管理） ==================== -->
       <section class="view-panel" data-view="agents">
-        <div class="grid-2">
-          <article class="card">
-            <div class="card-head">
-              <div>
-                <h3>AI 大模型二次复核</h3>
-                <span class="card-sub" id="gptStatus">支持 DeepSeek / 智谱 / Kimi / 通义千问 / 硅基流动 / 豆包 / MiniMax / 自定义</span>
-              </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button id="llmConfigOpenBtn" class="btn btn-ghost" type="button">配置 AI 模型</button>
-                <button id="gptForecastButton" class="btn btn-primary" type="button">运行 AI 复核</button>
-              </div>
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h3>AI 大模型服务商管理</h3>
+              <span class="card-sub">支持同时配置多个 OpenAI 兼容服务商（DeepSeek / 智谱 / Kimi / 通义千问 / 硅基流动 / 豆包 / MiniMax / 自定义），在「行情 → 单品分析」可勾选多个模型并发预测并叠加对比曲线。</span>
             </div>
-            <div class="llm-active-bar" id="llmActiveBar">
-              <span class="card-sub" id="llmActiveLabel">未配置 AI 服务商，点击右上角「配置 AI 模型」接入</span>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto">
-                <select id="aiSettingsModelSelect" class="ctrl-select" style="height:28px;font-size:12px;max-width:240px" title="切换当前启用的已配置 AI 模型" data-sync-llm-profile></select>
-                <div class="llm-profile-pills" id="llmProfilePills"></div>
-              </div>
+            <button id="llmConfigOpenBtn" class="btn btn-primary" type="button">＋ 配置 AI 模型</button>
+          </div>
+          <div class="llm-active-bar" id="llmActiveBar">
+            <span class="card-sub" id="llmActiveLabel">未配置 AI 服务商，点击右上角「＋ 配置 AI 模型」接入</span>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto">
+              <select id="aiSettingsModelSelect" class="ctrl-select" style="height:28px;font-size:12px;max-width:240px" title="切换当前默认启用的 AI 模型" data-sync-llm-profile></select>
+              <div class="llm-profile-pills" id="llmProfilePills"></div>
             </div>
-            <div class="signal-row">
-              <div class="signal-pill HOLD" id="gptAction">--</div>
-              <div class="signal-copy">
-                <h4 id="gptSummary">点击「运行 AI 复核」获取二次研判</h4>
-                <p id="gptThesis">读取本地量化指标、威科夫主力阶段与风控计划，不凭空替代数值模型。</p>
-              </div>
-            </div>
-            <ul id="gptDrivers" class="evidence-list"></ul>
-          </article>
-
-          <article class="card">
-            <div class="card-head">
-              <div><h3>vn.py 事件引擎回放</h3><span class="card-sub" id="vnpyStatus">EventEngine · ContractData · Bar/Tick</span></div>
-              <button id="vnpyReplayButton" class="btn btn-primary" type="button">启动回放</button>
-            </div>
-            <div class="grid-auto-stats" style="margin-bottom:10px">
-              <div class="stat-box"><span>合约</span><b id="vnpyContractCount">--</b></div>
-              <div class="stat-box"><span>Bar</span><b id="vnpyBarCount">--</b></div>
-              <div class="stat-box"><span>Tick</span><b id="vnpyTickCount">--</b></div>
-              <div class="stat-box"><span>Plan</span><b id="vnpyPlanCount">--</b></div>
-            </div>
-            <p class="card-sub" id="vnpySummary" style="margin:0 0 8px">未启动事件回放。</p>
-            <div id="vnpyEvents" class="vnpy-events"></div>
-          </article>
-        </div>
+          </div>
+          <p class="card-sub" style="margin:8px 0 0;font-size:11.5px">说明：大模型仅用于「行情 → 单品分析 → ✦ AI 预测」辅助研判，不会自动干扰 AI 托管、买入榜、选品雷达或模拟盘的本地量化交易决策。</p>
+        </article>
       </section>
     </main>
 
@@ -1831,10 +1817,10 @@
       </div>
     </div>
 
-    <script src="/assets/js/charts.js?v=1.36.0"></script>
-    <script src="/assets/js/forecast.js?v=1.36.0"></script>
-    <script src="/assets/js/autopilot.js?v=1.36.0"></script>
-    <script src="/assets/js/realdesk.js?v=1.36.0"></script>
-    <script src="/assets/app.js?v=1.36.5"></script>
+    <script src="/assets/js/charts.js?v=1.37.0-r2"></script>
+    <script src="/assets/js/forecast.js?v=1.37.0"></script>
+    <script src="/assets/js/autopilot.js?v=1.37.0"></script>
+    <script src="/assets/js/realdesk.js?v=1.37.0"></script>
+    <script src="/assets/app.js?v=1.37.0"></script>
   </body>
 </html>

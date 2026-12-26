@@ -26,6 +26,9 @@ const state = {
   journalEntries: [],
   trackerLoaded: false,
   radarLoaded: false,
+  aiForecast: null,
+  aiForecasts: null,
+  selectedAiProfileIds: new Set(),
   trackerComparisons: [],
   backtestData: null,
   theme: localStorage.getItem("cq_theme") || "dark",
@@ -1203,11 +1206,50 @@ function setLlmFormNotice(text, tone = "") {
   el.textContent = text;
 }
 
+function renderAiMultiPicker() {
+  const btn = byId("aiMultiBtn");
+  const listEl = byId("aiMultiList");
+  const list = _llmConfigState.profiles || [];
+  if (!state.selectedAiProfileIds) state.selectedAiProfileIds = new Set();
+  const validIds = new Set(list.map((p) => String(p.id)));
+  [...state.selectedAiProfileIds].forEach((id) => {
+    if (!validIds.has(id)) state.selectedAiProfileIds.delete(id);
+  });
+  if (!state.selectedAiProfileIds.size && list.length) {
+    const act = list.find((p) => p.is_active) || list[0];
+    if (act) state.selectedAiProfileIds.add(String(act.id));
+  }
+  if (btn) {
+    btn.textContent = list.length ? `AI 模型 (${state.selectedAiProfileIds.size}/${list.length}) ▾` : "AI 模型 (0) ▾";
+  }
+  if (!listEl) return;
+  if (!list.length) {
+    listEl.innerHTML = `<div class="ai-multi-empty">尚未配置 AI 服务商<br/>点击下方按钮添加一个或多个模型</div>`;
+    return;
+  }
+  listEl.innerHTML = list.map((p, idx) => {
+    const id = String(p.id);
+    const checked = state.selectedAiProfileIds.has(id);
+    const color = typeof AI_CURVE_COLORS !== "undefined" ? AI_CURVE_COLORS[idx % AI_CURVE_COLORS.length] : "#f472b6";
+    const text = p.model ? `${p.label} · ${p.model}` : p.label;
+    return `<label class="ai-multi-item"><input type="checkbox" data-ai-multi-chk="${escapeHtml(id)}"${checked ? " checked" : ""} /><span class="ai-multi-dot" style="background:${color}"></span><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(text)}</span></label>`;
+  }).join("");
+  listEl.querySelectorAll("[data-ai-multi-chk]").forEach((chk) => {
+    chk.addEventListener("change", () => {
+      const id = String(chk.dataset.aiMultiChk);
+      if (chk.checked) state.selectedAiProfileIds.add(id);
+      else state.selectedAiProfileIds.delete(id);
+      if (btn) btn.textContent = `AI 模型 (${state.selectedAiProfileIds.size}/${list.length}) ▾`;
+    });
+  });
+}
+
 function renderLlmActiveBar() {
   const label = byId("llmActiveLabel");
   const pills = byId("llmProfilePills");
   const act = _llmConfigState.active;
   const list = _llmConfigState.profiles || [];
+  renderAiMultiPicker();
   if (label) {
     if (act) {
       label.innerHTML = `当前启用：<b>${escapeHtml(act.label)}</b> · <span class="mono">${escapeHtml(act.model || "未选模型")}</span> <small style="color:var(--muted)">(${escapeHtml(act.api_key_masked)})</small>`;
@@ -1846,6 +1888,7 @@ function wireEvents() {
   byId("aiPredictBtn")?.addEventListener("click", runOverviewAiPredict);
   byId("aiRepClearBtn")?.addEventListener("click", () => {
     state.aiForecast = null;
+    state.aiForecasts = null;
     renderAiPredictCard(null);
     if (state.data) drawPriceChart(state.data);
   });
@@ -2592,15 +2635,42 @@ async function init() {
       const willOpen = menu.hidden;
       byId("navMoreMenu") && (byId("navMoreMenu").hidden = true);
       byId("sysPopover") && (byId("sysPopover").hidden = true);
+      byId("aiMultiMenu") && (byId("aiMultiMenu").hidden = true);
       byId("navMoreBtn")?.setAttribute("aria-expanded", "false");
       byId("sysMenuBtn")?.setAttribute("aria-expanded", "false");
+      byId("aiMultiBtn")?.setAttribute("aria-expanded", "false");
       menu.hidden = !willOpen;
       btn.setAttribute("aria-expanded", willOpen ? "true" : "false");
     });
   };
   _bindPop("navMoreBtn", "navMoreMenu");
   _bindPop("sysMenuBtn", "sysPopover");
+  _bindPop("aiMultiBtn", "aiMultiMenu");
+  byId("sysAiConfigBtn")?.addEventListener("click", () => {
+    byId("sysPopover") && (byId("sysPopover").hidden = true);
+    byId("sysMenuBtn")?.setAttribute("aria-expanded", "false");
+    openLlmConfigModal();
+  });
+  byId("aiMultiManageBtn")?.addEventListener("click", () => {
+    byId("aiMultiMenu") && (byId("aiMultiMenu").hidden = true);
+    byId("aiMultiBtn")?.setAttribute("aria-expanded", "false");
+    openLlmConfigModal();
+  });
+  byId("aiMultiSelectAllBtn")?.addEventListener("click", () => {
+    const list = _llmConfigState.profiles || [];
+    if (!list.length) return;
+    const allSelected = state.selectedAiProfileIds.size === list.length;
+    state.selectedAiProfileIds = new Set(allSelected ? [String((list.find((p) => p.is_active) || list[0]).id)] : list.map((p) => String(p.id)));
+    renderAiMultiPicker();
+  });
   document.addEventListener("click", (e) => {
+    if (!e.target.closest("#aiMultiWrap")) {
+      const m = byId("aiMultiMenu");
+      if (m && !m.hidden) {
+        m.hidden = true;
+        byId("aiMultiBtn")?.setAttribute("aria-expanded", "false");
+      }
+    }
     if (!e.target.closest("#navMoreWrap")) {
       const m = byId("navMoreMenu");
       if (m && !m.hidden) {

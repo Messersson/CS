@@ -5,37 +5,96 @@
 function renderAiPredictCard(af) {
   const card = byId("aiPredictCard");
   if (!card) return;
-  if (!af || af.item_id !== state.data?.item_id || Number(af.horizon) !== Number(state.data?.horizon)) {
+  const multi = state.aiForecasts && state.aiForecasts.item_id === state.data?.item_id && Number(state.aiForecasts.horizon) === Number(state.data?.horizon)
+    ? state.aiForecasts
+    : null;
+  if (!af && !multi) {
+    card.style.display = "none";
+    return;
+  }
+  const activeEntry = multi ? (multi.activeEntry || multi.consensus || multi.list?.[0]) : af;
+  if (!activeEntry || (activeEntry.item_id && activeEntry.item_id !== state.data?.item_id)) {
     card.style.display = "none";
     return;
   }
   card.style.display = "block";
+  const tabsEl = byId("aiRepTabs");
+  if (tabsEl) {
+    if (multi && (multi.list || []).length >= 2) {
+      tabsEl.hidden = false;
+      const tabItems = [];
+      if (multi.consensus) {
+        tabItems.push({
+          key: "__consensus__",
+          label: `均值共识 (${multi.list.length})`,
+          color: "#f8fafc",
+          entry: multi.consensus,
+        });
+      }
+      multi.list.forEach((entry, idx) => {
+        tabItems.push({
+          key: String(entry.profile_id || idx),
+          label: `${entry.label || entry.provider_name || `AI-${idx + 1}`}${entry.model ? ` · ${entry.model}` : ""}`,
+          color: AI_CURVE_COLORS[idx % AI_CURVE_COLORS.length],
+          entry,
+        });
+      });
+      const curKey = multi.activeKey || "__consensus__";
+      tabsEl.innerHTML = tabItems
+        .map((t) => `<button type="button" class="ai-rep-tab${t.key === curKey ? " is-active" : ""}" data-ai-rep-tab="${escapeHtml(t.key)}"><span class="ai-multi-dot" style="background:${t.color}"></span>${escapeHtml(t.label)}</button>`)
+        .join("");
+      tabsEl.querySelectorAll("[data-ai-rep-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const picked = tabItems.find((t) => t.key === btn.dataset.aiRepTab);
+          if (!picked) return;
+          multi.activeKey = picked.key;
+          multi.activeEntry = picked.entry;
+          renderAiPredictCard(picked.entry);
+        });
+      });
+    } else {
+      tabsEl.hidden = true;
+      tabsEl.innerHTML = "";
+    }
+  }
+  const failEl = byId("aiRepFailed");
+  if (failEl) {
+    const failed = multi?.failed || [];
+    if (failed.length) {
+      failEl.hidden = false;
+      failEl.textContent = `部分模型调用失败：${failed.map((f) => `${f.label || f.model}（${f.error}）`).join("；")}`;
+    } else {
+      failEl.hidden = true;
+      failEl.textContent = "";
+    }
+  }
+  const show = activeEntry;
   const actMap = { BUY: "建议买入", HOLD: "观望等待", SELL: "谨慎回避/减仓" };
-  const who = [af.label || af.provider_name, af.model].filter(Boolean).join(" / ");
-  byId("aiRepTitle").textContent = `✦ ${itemName(af.item_id)} · AI ${af.horizon}日走势研判`;
-  byId("aiRepSub").textContent = `${who || "AI 大模型"} · ${af.summary || ""}`;
-  byId("aiRepAttitude").textContent = `主力：${af.smart_money_attitude || "中性观望"}`;
+  const who = [show.label || show.provider_name, show.model].filter(Boolean).join(" / ");
+  byId("aiRepTitle").textContent = `✦ ${itemName(state.data?.item_id)} · AI ${state.data?.horizon}日走势研判`;
+  byId("aiRepSub").textContent = `${who || "AI 大模型"} · ${show.summary || ""}`;
+  byId("aiRepAttitude").textContent = `主力：${show.smart_money_attitude || "中性观望"}`;
   const actEl = byId("aiRepAction");
   if (actEl) {
-    actEl.textContent = actMap[af.action] || af.action || "--";
-    actEl.className = af.action === "BUY" ? "is-up" : af.action === "SELL" ? "is-down" : "";
+    actEl.textContent = actMap[show.action] || show.action || "--";
+    actEl.className = show.action === "BUY" ? "is-up" : show.action === "SELL" ? "is-down" : "";
   }
-  byId("aiRepTarget").textContent = `${money(af.target_price)} (${signedPercent(af.expected_return)})`;
+  byId("aiRepTarget").textContent = `${money(show.target_price)} (${signedPercent(show.expected_return)})`;
   const netEl = byId("aiRepNet");
   if (netEl) {
-    netEl.textContent = `${signedPercent(af.net_return_sell_fee_only)}（${String(af.platform || "BUFF").toUpperCase()}）`;
-    netEl.className = Number(af.net_return_sell_fee_only) >= 0 ? "is-up" : "is-down";
+    netEl.textContent = `${signedPercent(show.net_return_sell_fee_only)}（${String(show.platform || "BUFF").toUpperCase()}）`;
+    netEl.className = Number(show.net_return_sell_fee_only) >= 0 ? "is-up" : "is-down";
   }
-  byId("aiRepEntry").textContent = af.entry_low && af.entry_high ? `${money(af.entry_low)} ~ ${money(af.entry_high)}` : "--";
-  byId("aiRepTpSl").textContent = `${af.take_profit ? money(af.take_profit) : "--"} / ${af.stop_loss ? money(af.stop_loss) : "--"}`;
-  byId("aiRepPos").textContent = `${af.position_fraction != null ? percent(af.position_fraction, 0) : "--"} · ${af.confidence != null ? percent(af.confidence, 0) : "--"}`;
-  byId("aiRepTrend").textContent = af.trend_analysis || af.thesis || "--";
-  byId("aiRepMoney").textContent = af.smart_money_analysis || "--";
-  byId("aiRepAdvice").textContent = af.buy_advice || af.summary || "--";
+  byId("aiRepEntry").textContent = show.entry_low && show.entry_high ? `${money(show.entry_low)} ~ ${money(show.entry_high)}` : "--";
+  byId("aiRepTpSl").textContent = `${show.take_profit ? money(show.take_profit) : "--"} / ${show.stop_loss ? money(show.stop_loss) : "--"}`;
+  byId("aiRepPos").textContent = `${show.position_fraction != null ? percent(show.position_fraction, 0) : "--"} · ${show.confidence != null ? percent(show.confidence, 0) : "--"}`;
+  byId("aiRepTrend").textContent = show.trend_analysis || show.thesis || "--";
+  byId("aiRepMoney").textContent = show.smart_money_analysis || "--";
+  byId("aiRepAdvice").textContent = show.buy_advice || show.summary || "--";
   const bullets = [
-    ...(af.key_drivers || []).map((t) => `驱动：${t}`),
-    ...(af.risk_flags || []).map((t) => `风险：${t}`),
-    ...(af.invalidation_conditions || []).map((t) => `失效条件：${t}`),
+    ...(show.key_drivers || []).map((t) => `驱动：${t}`),
+    ...(show.risk_flags || []).map((t) => `风险：${t}`),
+    ...(show.invalidation_conditions || []).map((t) => `失效条件：${t}`),
   ];
   byId("aiRepBullets").innerHTML = bullets.map((t) => `<li>${escapeHtml(t)}</li>`).join("");
 }
@@ -44,11 +103,12 @@ async function runOverviewAiPredict() {
   const item = byId("itemSelect")?.value;
   if (!item || !state.data) return;
   const btn = byId("aiPredictBtn");
+  const selectedIds = [...(state.selectedAiProfileIds || new Set())];
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "✦ AI 推演中...";
+    btn.textContent = selectedIds.length >= 2 ? `✦ ${selectedIds.length} 模型推演中...` : "✦ AI 推演中...";
   }
-  setStatus("正在调用 AI 生成预测曲线与主力分析...");
+  setStatus(selectedIds.length >= 2 ? `正在并发调用 ${selectedIds.length} 个 AI 大模型生成对比曲线...` : "正在调用 AI 生成预测曲线与主力分析...");
   try {
     const horizon = byId("horizonSelect")?.value || "14";
     const platform = byId("platformSelect")?.value || "buff";
@@ -59,16 +119,32 @@ async function runOverviewAiPredict() {
       models: [...state.selectedModelIds].join(","),
       live: byId("liveToggle")?.checked ? "1" : "0",
     });
+    if (selectedIds.length) {
+      params.set("profile_ids", selectedIds.join(","));
+    }
     const d = await fetchJson(`/api/gpt-forecast?${params.toString()}`);
-    const rv = d.gpt_forecast || {};
-    state.aiForecast = {
-      ...rv,
+    const list = (d.gpt_forecasts || (d.gpt_forecast ? [d.gpt_forecast] : [])).map((x) => ({
+      ...x,
       item_id: item,
       horizon: Number(horizon),
-    };
+    }));
+    const consensus = d.consensus ? { ...d.consensus, item_id: item, horizon: Number(horizon) } : null;
+    const primary = consensus || list[0];
+    state.aiForecast = primary || null;
+    state.aiForecasts = list.length
+      ? {
+          item_id: item,
+          horizon: Number(horizon),
+          list,
+          consensus,
+          failed: d.failed_models || [],
+          activeKey: consensus ? "__consensus__" : String(list[0].profile_id || 0),
+          activeEntry: primary,
+        }
+      : null;
     drawPriceChart(state.data);
-    renderAiPredictCard(state.aiForecast);
-    setStatus(`AI 预测已完成 · ${rv.model || ""}`);
+    renderAiPredictCard(primary);
+    setStatus(list.length >= 2 ? `多模型 AI 预测完成 · 成功 ${list.length} 个` : `AI 预测已完成 · ${primary?.model || ""}`);
   } catch (err) {
     const msg = String(err.message || err);
     setStatus("AI 预测暂不可用");

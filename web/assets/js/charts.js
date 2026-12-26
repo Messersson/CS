@@ -42,6 +42,50 @@ function resetChartView(payload) {
   if (resetBtn) resetBtn.hidden = true;
 }
 
+const AI_CURVE_COLORS = ["#f472b6", "#38bdf8", "#fbbf24", "#a78bfa", "#34d399", "#fb7185"];
+
+function _activeAiCurvesFor(itemId, horizon) {
+  const out = [];
+  const multi = state.aiForecasts && state.aiForecasts.item_id === itemId && Number(state.aiForecasts.horizon) === Number(horizon)
+    ? (state.aiForecasts.list || [])
+    : [];
+  if (multi.length) {
+    multi.forEach((entry, idx) => {
+      const pts = entry.forecast_curve || [];
+      if (pts.length) {
+        out.push({
+          label: entry.label || entry.provider_name || `AI-${idx + 1}`,
+          color: AI_CURVE_COLORS[idx % AI_CURVE_COLORS.length],
+          pts,
+          isConsensus: false,
+        });
+      }
+    });
+    const cons = state.aiForecasts.consensus;
+    if (cons && (cons.forecast_curve || []).length && multi.length >= 2) {
+      out.push({
+        label: "均值共识",
+        color: "#f8fafc",
+        pts: cons.forecast_curve,
+        isConsensus: true,
+      });
+    }
+    return out;
+  }
+  const single = state.aiForecast && state.aiForecast.item_id === itemId && Number(state.aiForecast.horizon) === Number(horizon)
+    ? (state.aiForecast.forecast_curve || [])
+    : [];
+  if (single.length) {
+    out.push({
+      label: state.aiForecast.label || state.aiForecast.provider_name || "AI",
+      color: AI_CURVE_COLORS[0],
+      pts: single,
+      isConsensus: false,
+    });
+  }
+  return out;
+}
+
 function calcAutoY(s, x0, x1) {
   const lo = Math.max(0, Math.floor(x0));
   const hi = Math.min(s.totalLen - 1, Math.ceil(x1));
@@ -60,12 +104,11 @@ function calcAutoY(s, x0, x1) {
       }
     });
   });
-  const aiPts = state.aiForecast && state.aiForecast.item_id === state.data?.item_id && Number(state.aiForecast.horizon) === Number(state.data?.horizon)
-    ? (state.aiForecast.forecast_curve || [])
-    : [];
-  aiPts.forEach((pt, idx) => {
-    const gi = s.histLen + idx;
-    if (gi >= lo && gi <= hi) vals.push(Number(pt.price));
+  _activeAiCurvesFor(state.data?.item_id, state.data?.horizon).forEach((c) => {
+    c.pts.forEach((pt, idx) => {
+      const gi = s.histLen + idx;
+      if (gi >= lo && gi <= hi) vals.push(Number(pt.price));
+    });
   });
   if (!vals.length) return { min: 0, max: 100 };
   let mn = Math.min(...vals);
@@ -225,28 +268,34 @@ function drawPriceChart(payload) {
     ctx.globalAlpha = 1.0;
   });
 
-  // AI LLM Forecast overlay curve (pink dashed with step dots)
-  const aiCurve = state.aiForecast && state.aiForecast.item_id === payload.item_id && Number(state.aiForecast.horizon) === Number(payload.horizon)
-    ? (state.aiForecast.forecast_curve || [])
-    : [];
-  if (aiCurve.length) {
-    ctx.strokeStyle = "#f472b6";
-    ctx.lineWidth = 2.6;
-    ctx.setLineDash([6, 4]);
+  // AI LLM Forecast overlay curves (supports multi-model colored dashed curves + consensus)
+  const aiCurves = _activeAiCurvesFor(payload.item_id, payload.horizon);
+  aiCurves.forEach((c) => {
+    ctx.strokeStyle = c.color;
+    ctx.lineWidth = c.isConsensus ? 2.8 : 2.2;
+    ctx.setLineDash(c.isConsensus ? [9, 4] : [5, 4]);
     ctx.beginPath();
     ctx.moveTo(xAt(s.histLen - 1), yAt(anchorP));
-    aiCurve.forEach((pt, idx) => ctx.lineTo(xAt(s.histLen + idx), yAt(Number(pt.price))));
+    c.pts.forEach((pt, idx) => ctx.lineTo(xAt(s.histLen + idx), yAt(Number(pt.price))));
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.fillStyle = "#f472b6";
-    aiCurve.forEach((pt, idx) => {
+    ctx.fillStyle = c.color;
+    c.pts.forEach((pt, idx) => {
       const x = xAt(s.histLen + idx);
       const y = yAt(Number(pt.price));
       ctx.beginPath();
-      ctx.arc(x, y, 2.8, 0, Math.PI * 2);
+      ctx.arc(x, y, c.isConsensus ? 3.0 : 2.4, 0, Math.PI * 2);
       ctx.fill();
     });
-  }
+    const lastIdx = c.pts.length - 1;
+    if (lastIdx >= 0) {
+      const lx = Math.min(PAD.left + plotW - 4, xAt(s.histLen + lastIdx) + 4);
+      const ly = yAt(Number(c.pts[lastIdx].price)) + 3;
+      ctx.font = "600 10.5px sans-serif";
+      ctx.textAlign = "right";
+      ctx.fillText(c.label, lx, ly - 6);
+    }
+  });
 
   // Crosshair
   if (chartState.hoverIdx !== null && chartState.hoverIdx >= 0 && chartState.hoverIdx < s.totalLen) {
@@ -295,11 +344,12 @@ function drawPriceChart(payload) {
     ctx.fillText(tag, lx, 16);
     lx += tag.length * 7 + 16;
   });
-  if (aiCurve.length) {
-    ctx.fillStyle = "#f472b6";
-    ctx.fillText("◆ AI预测", lx, 16);
-    lx += 68;
-  }
+  aiCurves.forEach((c) => {
+    ctx.fillStyle = c.color;
+    const tag = `◆ ${c.label}`;
+    ctx.fillText(tag, lx, 16);
+    lx += tag.length * 9 + 14;
+  });
   if (hist30mCurves.length) {
     ctx.fillStyle = "#facc15";
     ctx.fillText(`⋯ 历史30m(${hist30mCurves.length})`, lx, 16);
@@ -308,7 +358,8 @@ function drawPriceChart(payload) {
   if (chartState.hoverIdx !== null && chartState.hoverIdx < s.totalLen) {
     const hi = chartState.hoverIdx;
     const dStr = s.dates[hi] || "";
-    const aiPt = hi >= s.histLen ? aiCurve[hi - s.histLen] : null;
+    const primaryAiCurve = aiCurves.find((c) => c.isConsensus)?.pts || aiCurves[0]?.pts || [];
+    const aiPt = hi >= s.histLen ? primaryAiCurve[hi - s.histLen] : null;
     const txt =
       hi < s.histLen
         ? `${dStr} 实盘 ${money(s.history[hi])}`

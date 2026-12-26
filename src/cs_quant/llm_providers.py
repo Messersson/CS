@@ -318,6 +318,52 @@ def _resolve_credentials(
     return url, key, model
 
 
+def get_llm_runtime_by_id(
+    profile_id: str,
+    path: Path = DEFAULT_LLM_CONFIG_FILE,
+) -> dict[str, str] | None:
+    """按 profile_id 获取单个运行时凭据（仅后端内部调用）。"""
+    pid = str(profile_id or "").strip()
+    if not pid:
+        return None
+    with STATE_LOCK:
+        raw = _load_raw(path)
+    chosen = next((p for p in raw.get("profiles", []) if str(p.get("id")) == pid), None)
+    if chosen and str(chosen.get("api_key") or "").strip() and str(chosen.get("base_url") or "").strip():
+        preset = PRESET_BY_ID.get(str(chosen.get("provider") or "custom"), PRESET_BY_ID["custom"])
+        return {
+            "profile_id": str(chosen.get("id")),
+            "provider": str(chosen.get("provider") or "custom"),
+            "provider_name": str(preset["name"]),
+            "label": str(chosen.get("label") or preset["name"]),
+            "base_url": _normalize_base_url(str(chosen["base_url"])),
+            "api_key": str(chosen["api_key"]).strip(),
+            "model": str(chosen.get("model") or preset["default_model"] or "gpt-4.1").strip(),
+        }
+    return None
+
+
+def get_llm_runtimes_by_ids(
+    profile_ids: list[str] | None = None,
+    path: Path = DEFAULT_LLM_CONFIG_FILE,
+) -> list[dict[str, str]]:
+    """按 profile_id 列表返回多个运行时凭据；未指定时回退当前激活模型。"""
+    ids = [str(x).strip() for x in (profile_ids or []) if str(x).strip()]
+    if not ids:
+        rt = get_active_llm_runtime(path)
+        return [rt] if rt else []
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for pid in ids:
+        if pid in seen:
+            continue
+        seen.add(pid)
+        rt = get_llm_runtime_by_id(pid, path)
+        if rt is not None:
+            out.append(rt)
+    return out
+
+
 def get_active_llm_runtime(path: Path = DEFAULT_LLM_CONFIG_FILE) -> dict[str, str] | None:
     """获取当前生效的运行时凭据（仅后端内部调用，严禁直接返回给前端）。"""
     with STATE_LOCK:
@@ -328,6 +374,7 @@ def get_active_llm_runtime(path: Path = DEFAULT_LLM_CONFIG_FILE) -> dict[str, st
     if chosen and str(chosen.get("api_key") or "").strip() and str(chosen.get("base_url") or "").strip():
         preset = PRESET_BY_ID.get(str(chosen.get("provider") or "custom"), PRESET_BY_ID["custom"])
         return {
+            "profile_id": str(chosen.get("id")),
             "provider": str(chosen.get("provider") or "custom"),
             "provider_name": str(preset["name"]),
             "label": str(chosen.get("label") or preset["name"]),

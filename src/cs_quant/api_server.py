@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from .auto_sync import get_sync_status, start_auto_sync_worker, trigger_sync_async
 from .config import DEFAULT_DATA_FILE, DEFAULT_HORIZON, ROOT_DIR, WEB_DIR
 from .costs import DEFAULT_COST_MODEL, CostModel, describe_cost_presets, get_cost_preset, sell_fee_only_model
-from .gpt_forecast import GPTForecastError, gpt_forecast_item
+from .gpt_forecast import GPTForecastError, gpt_forecast_item, gpt_forecast_item_multi
 from .llm_providers import (
     activate_llm_profile,
     delete_llm_profile,
@@ -1105,9 +1105,21 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
         live = params.get("live", ["1"])[0] in {"1", "true", "yes", "on"}
         gpt_model = params.get("gpt_model", [""])[0].strip() or None
         platform = params.get("platform", ["buff"])[0].strip().lower() or "buff"
+        profile_ids_raw = params.get("profile_ids", [""])[0].strip()
+        profile_ids = [pid.strip() for pid in profile_ids_raw.split(",") if pid.strip()]
         selected = [model.strip() for model in models.split(",") if model.strip()] or None
-        self._send_json(
-            gpt_forecast_item(
+        if profile_ids:
+            payload = gpt_forecast_item_multi(
+                item,
+                DEFAULT_DATA_FILE,
+                horizon,
+                selected,
+                use_live=live,
+                profile_ids=profile_ids,
+                platform=platform,
+            )
+        else:
+            payload = gpt_forecast_item(
                 item,
                 DEFAULT_DATA_FILE,
                 horizon,
@@ -1116,7 +1128,7 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 gpt_model=gpt_model,
                 platform=platform,
             )
-        )
+        self._send_json(payload)
 
     def _handle_vnpy_replay(self, query: str) -> None:
         params = parse_qs(query)

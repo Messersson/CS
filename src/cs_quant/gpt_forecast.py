@@ -9,9 +9,15 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
 from .config import DEFAULT_DATA_FILE, DEFAULT_HORIZON
 from .costs import sell_fee_only_model
-from .llm_providers import call_chat_completions, get_active_llm_runtime
+from .llm_providers import (
+    call_chat_completions,
+    get_active_llm_runtime,
+    get_llm_runtimes_by_ids,
+)
 from .pipeline import forecast_item
 
 
@@ -284,10 +290,11 @@ def call_configured_llm_forecast(
     target_dates: list[str] | None = None,
     platform: str = "buff",
     model_override: str | None = None,
+    runtime_override: dict[str, str] | None = None,
     timeout: int = 60,
 ) -> dict[str, Any]:
     """使用用户在界面中配置并启用的任意 OpenAI 兼容服务商生成 AI 预测曲线 + 主力态度 + 购买建议。"""
-    rt = get_active_llm_runtime()
+    rt = runtime_override if runtime_override is not None else get_active_llm_runtime()
     if rt is None:
         raise GPTForecastError(
             "尚未配置 AI 服务商：请先点击「配置 AI 模型」选择 DeepSeek / 智谱 / Kimi / 通义千问 或自定义接口并填写 API Key",
@@ -378,6 +385,7 @@ def call_configured_llm_forecast(
     analysis.setdefault("key_drivers", [])
     analysis.setdefault("risk_flags", [])
     analysis.setdefault("invalidation_conditions", [])
+    analysis["profile_id"] = rt.get("profile_id") or rt["provider"]
     analysis["model"] = use_model
     analysis["provider"] = rt["provider"]
     analysis["provider_name"] = rt["provider_name"]
@@ -385,6 +393,161 @@ def call_configured_llm_forecast(
     analysis["response_id"] = raw_resp.get("id")
     analysis["generated_at"] = datetime.now(timezone.utc).isoformat()
     return analysis
+
+
+def _build_consensus_analysis(
+    analyses: list[dict[str, Any]],
+    *,
+    last_price: float,
+    horizon: int,
+    platform: str,
+) -> dict[str, Any]:
+    """多模型成功时计算逐日均值共识曲线与多数投票结论。"""
+    if len(analyses) == 1:
+        return analyses[0]
+    n_pts = min(len(a.get("forecast_curve") or []) for a in analyses)
+    curve: list[dict[str, Any]] = []
+    for i in range(n_pts):
+        dt = (analyses[0]["forecast_curve"][i] or {}).get("date")
+        avg_p = sum(float(a["forecast_curve"][i]["price"]) for a in analyses) / len(analyses)
+        curve.append({"date": dt, "price": round(avg_p, 2)})
+    end_price = float(curve[-1]["price"]) if curve else last_price
+    gross_ret = (end_price - last_price) / last_price if last_price > 0 else 0.0
+    sell_cm = sell_fee_only_model(platform)
+    net_ret = sell_cm.net_return(gross_ret, horizon)
+    votes: dict[str, int] = {"BUY": 0, "HOLD": 0, "SELL": 0}
+    for a in analyses:
+        act = str(a.get("action") or "HOLD").upper()
+        votes[act] = votes.get(act, 0) + 1
+    top_action = max(votes.items(), key=lambda kv: (kv[1], 1 if kv[0] == "HOLD" else 0))[0]
+    confs = [float(a["confidence"]) for a in analyses if a.get("confidence") is not None]
+    pos_vals = [float(a["position_fraction"]) for a in analyses if a.get("position_fraction") is not None]
+    tp_vals = [float(a["take_profit"]) for a in analyses if a.get("take_profit") is not None]
+    sl_vals = [float(a["stop_loss"]) for a in analyses if a.get("stop_loss") is not None]
+    lo_vals = [float(a["entry_low"]) for a in analyses if a.get("entry_low") is not None]
+    hi_vals = [float(a["entry_high"]) for a in analyses if a.get("entry_high") is not None]
+    names = "、".join(f"{a.get('label') or a.get('provider_name')}" for a in analyses)
+    vote_txt = f"买入 {votes.get('BUY', 0)} / 观望 {votes.get('HOLD', 0)} / 卖出 {votes.get('SELL', 0)}"
+    return {
+        "profile_id": "__consensus__",
+        "provider": "consensus",
+        "provider_name": f"{len(analyses)} 模型共识",
+        "label": f"{len(analyses)} 模型均值",
+        "model": "Consensus",
+        "summary": f"{len(analyses)} 个模型投票：{vote_txt}（{names}）",
+        "action": top_action,
+        "confidence": round(sum(confs) / len(confs), 3) if confs else None,
+        "position_fraction": round(sum(pos_vals) / len(pos_vals), 3) if pos_vals else None,
+        "entry_low": round(sum(lo_vals) / len(lo_vals), 2) if lo_vals else None,
+        "entry_high": round(sum(hi_vals) / len(hi_vals), 2) if hi_vals else None,
+        "take_profit": round(sum(tp_vals) / len(tp_vals), 2) if tp_vals else None,
+        "stop_loss": round(sum(sl_vals) / len(sl_vals), 2) if sl_vals else None,
+        "forecast_curve": curve,
+        "target_price": round(end_price, 2),
+        "expected_return": round(gross_ret, 4),
+        "net_return_sell_fee_only": round(net_ret, 4),
+        "sell_fee_rate": round(sell_cm.fee_rate, 4),
+        "platform": sell_cm.platform,
+        "smart_money_attitude": " · ".join(
+            dict.fromkeys(str(a.get("smart_money_attitude") or "中性观望") for a in analyses)
+        ),
+        "trend_analysis": " / ".join(
+            f"[{a.get('label')}] {str(a.get('trend_analysis') or a.get('summary') or '').strip()}"
+            for a in analyses
+        ),
+        "smart_money_analysis": " / ".join(
+            f"[{a.get('label')}] {str(a.get('smart_money_analysis') or '').strip()}"
+            for a in analyses
+            if str(a.get("smart_money_analysis") or "").strip()
+        ),
+        "buy_advice": f"多模型共识（{vote_txt}）：" + "；".join(
+            f"[{a.get('label')}] {a.get('buy_advice') or a.get('summary') or ''}"
+            for a in analyses
+        ),
+        "key_drivers": [f"[{a.get('label')}] {d}" for a in analyses for d in (a.get("key_drivers") or [])[:2]],
+        "risk_flags": [f"[{a.get('label')}] {d}" for a in analyses for d in (a.get("risk_flags") or [])[:1]],
+        "invalidation_conditions": [],
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def gpt_forecast_item_multi(
+    item_id: str,
+    data_file: Path | str = DEFAULT_DATA_FILE,
+    horizon: int = DEFAULT_HORIZON,
+    selected_models: list[str] | None = None,
+    use_live: bool = False,
+    profile_ids: list[str] | None = None,
+    platform: str = "buff",
+) -> dict[str, Any]:
+    """并发调用多个已配置 AI 大模型生成对比预测曲线与研判（单模型失败不影响其余）。"""
+    runtimes = get_llm_runtimes_by_ids(profile_ids)
+    if not runtimes:
+        raise GPTForecastError(
+            "尚未配置 AI 服务商：请先点击「配置 AI 模型」选择 DeepSeek / 智谱 / Kimi / 通义千问 或自定义接口并填写 API Key",
+            status=503,
+        )
+    quant_payload = forecast_item(
+        item_id,
+        data_file=data_file,
+        horizon=horizon,
+        selected_models=selected_models,
+        use_live=use_live,
+    )
+    compact_payload = _compact_quant_payload(quant_payload)
+    target_dates = _forecast_dates_from_payload(quant_payload, int(quant_payload["horizon"]))
+    last_price = float(quant_payload["last_price"])
+    hz = int(quant_payload["horizon"])
+
+    def _run_one(idx: int, rt: dict[str, str]) -> tuple[int, dict[str, Any] | None, dict[str, str] | None]:
+        try:
+            res = call_configured_llm_forecast(
+                compact_payload,
+                target_dates=target_dates,
+                platform=platform,
+                runtime_override=rt,
+            )
+            return idx, res, None
+        except Exception as exc:
+            return idx, None, {
+                "profile_id": str(rt.get("profile_id") or rt["provider"]),
+                "label": str(rt.get("label") or rt["provider_name"]),
+                "model": str(rt.get("model") or ""),
+                "error": str(exc),
+            }
+
+    results_by_idx: dict[int, dict[str, Any]] = {}
+    failed: list[dict[str, str]] = []
+    with ThreadPoolExecutor(max_workers=max(1, min(len(runtimes), 5))) as ex:
+        futs = [ex.submit(_run_one, i, rt) for i, rt in enumerate(runtimes)]
+        for fut in as_completed(futs):
+            idx, res, err = fut.result()
+            if res is not None:
+                results_by_idx[idx] = res
+            elif err is not None:
+                failed.append(err)
+
+    analyses = [results_by_idx[i] for i in sorted(results_by_idx)]
+    if not analyses:
+        err_msg = "；".join(f"{f['label']}({f['model']}): {f['error']}" for f in failed) or "全部 AI 模型调用失败"
+        raise GPTForecastError(err_msg, status=502)
+
+    consensus = (
+        _build_consensus_analysis(analyses, last_price=last_price, horizon=hz, platform=platform)
+        if len(analyses) >= 2
+        else None
+    )
+    return {
+        "item_id": item_id,
+        "horizon": hz,
+        "last_price": last_price,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "quant": compact_payload,
+        "gpt_forecast": consensus or analyses[0],
+        "gpt_forecasts": analyses,
+        "consensus": consensus,
+        "failed_models": failed,
+    }
 
 
 def gpt_forecast_item(
