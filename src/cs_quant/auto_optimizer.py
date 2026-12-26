@@ -91,18 +91,26 @@ def _brier(probs: list[float], labels: list[int]) -> float:
     return sum((p - y) ** 2 for p, y in zip(probs, labels)) / len(probs)
 
 
+def _weighted_brier(probs: list[float], labels: list[int], weights: list[float]) -> float:
+    if not probs:
+        return 0.25
+    w_tot = sum(weights) or float(len(probs))
+    return sum(w * ((p - y) ** 2) for p, y, w in zip(probs, labels, weights)) / w_tot
+
+
 def compute_direction_weights_from_journal(
     *,
     journal_path: Path | None = None,
     prev_weights: dict[str, float] | None = None,
     min_samples: int = MIN_JOURNAL_TRADES_FOR_ADAPT,
 ) -> dict[str, Any]:
-    """从真实前向成交档案（仅 `live_autopilot` 且满 T+7）保守学习 LR/HGB/ET 权重。
+    """从真实前向成交档案（`live_autopilot` 1.0× + `real_desk_live` 1.5× 且满 T+7）保守学习 LR/HGB/ET 权重。
 
     防过拟合设计：
       - 严禁使用历史回放（`sim_replay`）或不满 T+7 的成交样本；
+      - 真实账户实盘成交（`real_desk_live`）赋予 1.5× 样本权重，AI 持续托管实盘（`live_autopilot`）赋予 1.0× 权重；
       - 样本不足 `min_samples`（默认 20 笔）时绝不改权重，仅如实返回积累进度；
-      - 达标后按时间切分 **前 70% 计算 Brier 得分更新权重 / 后 30% 样本外验证**；
+      - 达标后按时间切分 **前 70% 计算加权 Brier 得分更新权重 / 后 30% 样本外验证**；
       - 仅当新权重在验证集上 Brier 严格优于旧权重（降幅 >= 1e-4）时才采纳，否则回滚保留旧权重。
     """
     from .trade_journal import DEFAULT_JOURNAL_FILE, load_trade_journal
@@ -114,9 +122,14 @@ def compute_direction_weights_from_journal(
             prior = {k: round(float(prev_weights[k]) / tot_p, 4) for k in ("lr", "hgb", "et")}
 
     jpath = journal_path or DEFAULT_JOURNAL_FILE
-    raw_rows = load_trade_journal(action="SELL", account_mode="live_autopilot", limit=2000, journal_path=jpath)
+    raw_rows = load_trade_journal(action="SELL", account_mode=None, limit=3000, journal_path=jpath)
     valid: list[dict[str, Any]] = []
+    autopilot_cnt = 0
+    real_desk_cnt = 0
     for r in reversed(raw_rows):  # 按成交时间正序（便于时序验证切分）
+        mode = str(r.get("account_mode") or "")
+        if mode not in {"live_autopilot", "real_desk_live"}:
+            continue
         try:
             hold_days = int(r.get("hold_days") or 0)
         except (TypeError, ValueError):
@@ -128,12 +141,19 @@ def compute_direction_weights_from_journal(
             continue
         if r.get("label_win") not in {0, 1}:
             continue
+        sample_w = 1.5 if mode == "real_desk_live" else 1.0
+        if mode == "real_desk_live":
+            real_desk_cnt += 1
+        else:
+            autopilot_cnt += 1
         valid.append(
             {
                 "p_lr": float(ea["p_lr"]),
                 "p_hgb": float(ea["p_hgb"]),
                 "p_et": float(ea["p_et"]),
                 "y": int(r["label_win"]),
+                "w": sample_w,
+                "mode": mode,
                 "net_return": float(r.get("net_return") or 0.0),
                 "exec_date": str(r.get("exec_date") or ""),
             }
@@ -148,13 +168,18 @@ def compute_direction_weights_from_journal(
             "status": "accumulating",
             "applied": False,
             "sample_count": n,
+            "autopilot_samples": autopilot_cnt,
+            "real_desk_samples": real_desk_cnt,
             "min_samples": min_samples,
             "samples_needed": max(0, min_samples - n),
             "weights": prior,
             "prev_weights": prior,
             "win_rate": win_rate,
             "avg_net_return": avg_ret,
-            "message": f"真实 T+7 平仓样本 {n}/{min_samples} 笔（积累中，未达门槛暂保持先验权重）",
+            "message": (
+                f"真实 T+7 平仓样本 {n}/{min_samples} 笔"
+                f"（AI托管 {autopilot_cnt} + 真实账户 {real_desk_cnt}，未达门槛暂保持先验权重）"
+            ),
         }
 
     # 时序 70/30 切分：避免拿全样本拟合再自吹改善
@@ -164,7 +189,8 @@ def compute_direction_weights_from_journal(
         val_rows = valid
 
     tr_y = [x["y"] for x in train_rows]
-    brier_tr = {k: _brier([x[f"p_{k}"] for x in train_rows], tr_y) for k in ("lr", "hgb", "et")}
+    tr_w = [x["w"] for x in train_rows]
+    brier_tr = {k: _weighted_brier([x[f"p_{k}"] for x in train_rows], tr_y, tr_w) for k in ("lr", "hgb", "et")}
     raw_scores = {k: exp(max(-3.0, min(3.0, -brier_tr[k] / 0.06))) for k in ("lr", "hgb", "et")}
     s_tot = sum(raw_scores.values()) or 1.0
     emp_w = {k: raw_scores[k] / s_tot for k in ("lr", "hgb", "et")}
@@ -175,10 +201,11 @@ def compute_direction_weights_from_journal(
     cand_w = {k: round(cand_w[k] / c_tot, 4) for k in ("lr", "hgb", "et")}
 
     val_y = [x["y"] for x in val_rows]
+    val_w = [x["w"] for x in val_rows]
     old_p = [sum(prior[k] * x[f"p_{k}"] for k in ("lr", "hgb", "et")) for x in val_rows]
     new_p = [sum(cand_w[k] * x[f"p_{k}"] for k in ("lr", "hgb", "et")) for x in val_rows]
-    old_brier = _brier(old_p, val_y)
-    new_brier = _brier(new_p, val_y)
+    old_brier = _weighted_brier(old_p, val_y, val_w)
+    new_brier = _weighted_brier(new_p, val_y, val_w)
 
     # 经验建议置信阈值：若实盘扣费胜率低于 45%，自动建议上调阈值过滤低把握噪声单
     suggested_th = 0.12
@@ -195,6 +222,8 @@ def compute_direction_weights_from_journal(
             "status": "accepted",
             "applied": True,
             "sample_count": n,
+            "autopilot_samples": autopilot_cnt,
+            "real_desk_samples": real_desk_cnt,
             "min_samples": min_samples,
             "samples_needed": 0,
             "weights": cand_w,
@@ -205,13 +234,15 @@ def compute_direction_weights_from_journal(
             "win_rate": win_rate,
             "avg_net_return": avg_ret,
             "suggested_buy_threshold": suggested_th,
-            "message": f"样本外 Brier 从 {old_brier:.4f} 降至 {new_brier:.4f}，已采纳新子模型权重",
+            "message": f"样本外加权 Brier 从 {old_brier:.4f} 降至 {new_brier:.4f}，已采纳新子模型权重",
         }
 
     return {
         "status": "kept_previous_no_gain",
         "applied": False,
         "sample_count": n,
+        "autopilot_samples": autopilot_cnt,
+        "real_desk_samples": real_desk_cnt,
         "min_samples": min_samples,
         "samples_needed": 0,
         "weights": prior,
@@ -223,7 +254,7 @@ def compute_direction_weights_from_journal(
         "win_rate": win_rate,
         "avg_net_return": avg_ret,
         "suggested_buy_threshold": suggested_th,
-        "message": f"候选权重样本外 Brier ({new_brier:.4f}) 未优于旧权重 ({old_brier:.4f})，已防过拟合保留旧版",
+        "message": f"候选权重样本外加权 Brier ({new_brier:.4f}) 未优于旧权重 ({old_brier:.4f})，已防过拟合保留旧版",
     }
 
 

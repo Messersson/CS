@@ -2480,3 +2480,58 @@ tbody tr:hover td {
   font-weight: 700;
   flex: 0 0 auto;
 }
+
+/* ---- Real Desk v1.17 Institutional Additions ---- */
+
+.rd-csv-box {
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px dashed rgba(59, 130, 246, 0.45);
+}
+
+.rd-csv-textarea {
+  width: 100%;
+  min-height: 78px;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.rd-modal-preview {
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  display: grid;
+  gap: 5px;
+}
+
+.rd-preview-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.rd-tier-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: var(--surface-3);
+  color: var(--muted);
+  margin-left: 4px;
+}
+
+.rd-route-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: #f59e0b;
+}

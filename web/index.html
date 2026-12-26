@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.16.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.17.0" />
   </head>
   <body>
     <!-- 顶部全局命令栏（替代占空间的侧栏） -->
@@ -977,6 +977,7 @@
                 </select>
                 <select id="apJournalMode" class="ctrl-select" style="height:28px">
                   <option value="">全部模式</option>
+                  <option value="real_desk_live">真实账户实盘 (1.5×权重)</option>
                   <option value="live_autopilot">持续托管实盘</option>
                   <option value="sim_replay">历史真实演练</option>
                 </select>
@@ -1024,7 +1025,7 @@
           <div class="card-head">
             <div>
               <h3>真实账户托管工作台（BUFF · 悠悠有品 · C5GAME）</h3>
-              <span class="card-sub">零密码 · 零 Cookie · 仅以 AES-256-GCM 加密保存 C5 官方 app-key 与 Webhook · 人工确认成交防误单</span>
+              <span class="card-sub">零密码 · 零 Cookie · C5 官方只读余额直连 · 分平台预算 5 档分散 · T+7 跨三平台最优卖出 · 17 维实盘 1.5× 权重反哺</span>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <a class="btn btn-ghost" href="/api/real-desk/fills/export" style="text-decoration:none">导出成交 CSV</a>
@@ -1037,28 +1038,68 @@
 
           <div class="ap-kpi-grid" style="margin-bottom:12px">
             <div class="kpi-tile">
-              <div class="kpi-label"><span>三平台总资产</span><span>含实时持仓</span></div>
+              <div class="kpi-label"><span>三平台 + 钱包总资产</span><span id="rdAssetSubBadge">含外部钱包</span></div>
               <div class="kpi-value" id="rdTotalEquity">¥0.00</div>
-              <div class="kpi-foot" id="rdEquityFoot">现金 ¥0.00 · 持仓 ¥0.00</div>
+              <div class="ap-asset-split">
+                <div class="ap-split-bar">
+                  <i id="rdCashBar" class="ap-bar-cash" style="width:100%"></i>
+                  <i id="rdInvBar" class="ap-bar-inv" style="width:0%"></i>
+                  <i id="rdWalletBarSeg" class="ap-bar-wallet" style="width:0%"></i>
+                </div>
+                <div class="ap-split-legend">
+                  <span>平台现金 <b id="rdCashAsset">¥0.00</b></span>
+                  <span>真实持仓 <b id="rdInvAsset">¥0.00</b></span>
+                  <span><span class="ap-wallet-label">外部钱包 <button id="rdJumpWalletBtn" class="ap-inline-link" type="button">充/提</button></span><b id="rdWalletAsset">¥0.00</b></span>
+                </div>
+              </div>
+              <div class="kpi-foot" id="rdEquityFoot">累计投入 ¥0.00 · 场内 ¥0.00</div>
             </div>
-            <div class="kpi-tile">
-              <div class="kpi-label"><span>可用现金合计</span><span>三平台加总</span></div>
-              <div class="kpi-value" id="rdTotalCash">¥0.00</div>
-              <div class="kpi-foot" id="rdCashFoot">BUFF/悠悠/C5</div>
+
+            <div class="kpi-tile" id="rdTilePnl">
+              <div class="kpi-label"><span>真实扣费净盈亏</span><span id="rdNetRetBadge">+0.00%</span></div>
+              <div class="kpi-value" id="rdNetPnl">+¥0.00</div>
+              <div class="kpi-foot" id="rdRealizedFoot">已实现 ¥0.00 · 浮动 ¥0.00</div>
+              <div class="ap-after-withdraw" id="rdAfterWithdrawLine">提现后净盈亏 ¥0.00 (+0.00%)</div>
             </div>
+
             <div class="kpi-tile">
-              <div class="kpi-label"><span>持仓浮动盈亏</span><span id="rdHoldCount">0 笔</span></div>
-              <div class="kpi-value" id="rdUnrealized">¥0.00</div>
-              <div class="kpi-foot" id="rdRealizedFoot">已实现 ¥0.00 · 已付费用 ¥0.00</div>
+              <div class="kpi-label"><span>持仓解锁与费用损耗</span><span id="rdHoldCount">0 笔持仓</span></div>
+              <div class="kpi-value" id="rdUnlockedVal">¥0.00</div>
+              <div class="kpi-foot" id="rdLockSplitFoot">已解锁可卖 ¥0.00 · T+7 锁定 ¥0.00</div>
+              <div class="kpi-foot" id="rdFeeFoot" style="margin-top:2px">已实付卖出费 ¥0.00 · 已付提现费 ¥0.00</div>
             </div>
+
             <div class="kpi-tile">
-              <div class="kpi-label"><span>预估提现到手</span><span>扣卖出+提现费</span></div>
-              <div class="kpi-value" id="rdCashOut">¥0.00</div>
-              <div class="kpi-foot" id="rdPendingFoot">待执行指令 0 条</div>
+              <div class="kpi-label"><span>待执行指令 &amp; 实盘胜率</span><span id="rdWinRateBadge">胜率 --</span></div>
+              <div class="kpi-value" id="rdPendingCount">0 条</div>
+              <div class="kpi-foot" id="rdPendingFoot">待买入 0 / 待卖出 0 · 累计回写 0 笔</div>
+              <div class="kpi-foot" id="rdCashOutFoot" style="margin-top:2px">全卖并提现预估到手 ¥0.00</div>
             </div>
           </div>
 
-          <div class="rd-balance-grid" style="margin-bottom:14px">
+          <!-- 外部钱包 ⇄ 三平台充提资金栏 -->
+          <div id="rdWalletBar" class="capital-bar" style="margin-bottom:12px;border-color:rgba(16,185,129,0.34)">
+            <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">
+              <span><small class="card-sub">外部钱包余额</small><br/><b class="mono" id="rdWalletBalance">¥0.00</b></span>
+              <span><small class="card-sub">累计投入本金</small><br/><b class="mono" id="rdWalletDeposited">¥0.00</b></span>
+              <span><small class="card-sub">累计提现到账</small><br/><b class="mono" id="rdWalletWithdrawn">¥0.00</b></span>
+              <span><small class="card-sub">已实付提现费 (1%)</small><br/><b class="mono" id="rdWalletFeesPaid">¥0.00</b></span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto">
+              <select id="rdWalletPlat" class="ctrl-select" style="height:28px;font-size:12px;width:116px" title="选择充入或提现的平台">
+                <option value="BUFF">网易 BUFF</option>
+                <option value="YOUPIN">悠悠有品</option>
+                <option value="C5">C5GAME</option>
+              </select>
+              <input id="rdWalletAmount" class="ctrl-input" type="number" min="1" step="100" placeholder="划转金额 (¥)" style="width:126px;height:28px" />
+              <button id="rdWalletFillCashBtn" class="btn btn-ghost" style="height:28px;padding:0 8px;font-size:11px" type="button">填该平台余额</button>
+              <button id="rdWalletDepositBtn" class="btn btn-ghost" style="height:28px;padding:0 10px;font-size:11.5px" type="button">充值进平台 (0%费)</button>
+              <button id="rdWalletWithdrawBtn" class="btn btn-primary" style="height:28px;padding:0 10px;font-size:11.5px" type="button">提现到钱包 (扣1.0%)</button>
+            </div>
+          </div>
+
+          <!-- 三平台真实余额校准与 C5 官方同步 -->
+          <div class="rd-balance-grid" style="margin-bottom:12px">
             <div class="rd-plat-box">
               <div class="rd-plat-head"><strong>网易 BUFF</strong><span class="pill" style="font-size:10px">买0% · 卖2.5% · 提1%</span></div>
               <div class="rd-plat-row"><input id="rdBalBUFF" class="ctrl-input" type="number" min="0" step="0.01" placeholder="输入 BUFF 真实余额 (¥)" /><small class="card-sub">无个人OpenAPI</small></div>
@@ -1068,81 +1109,156 @@
               <div class="rd-plat-row"><input id="rdBalYOUPIN" class="ctrl-input" type="number" min="0" step="0.01" placeholder="输入悠悠真实余额 (¥)" /><small class="card-sub">无个人OpenAPI</small></div>
             </div>
             <div class="rd-plat-box">
-              <div class="rd-plat-head"><strong>C5GAME</strong><span class="pill pill-brand" style="font-size:10px">买0% · 卖2.0% · 提1%</span></div>
-              <div class="rd-plat-row"><input id="rdBalC5" class="ctrl-input" type="number" min="0" step="0.01" placeholder="输入 C5 真实余额 (¥)" /><button id="rdSaveBalancesBtn" class="btn btn-primary" style="height:32px;padding:0 12px;white-space:nowrap" type="button">保存余额</button></div>
+              <div class="rd-plat-head"><strong>C5GAME</strong><span class="pill pill-brand" style="font-size:10px">买0% · 卖2.0% · 提1% · 官方API</span></div>
+              <div class="rd-plat-row">
+                <input id="rdBalC5" class="ctrl-input" type="number" min="0" step="0.01" placeholder="输入或同步 C5 余额 (¥)" />
+                <button id="rdC5SyncTopBtn" class="btn btn-ghost" style="height:32px;padding:0 9px;white-space:nowrap;font-size:11.5px" type="button" title="通过已加密的 C5 官方 app-key 只读同步账户余额">官方同步</button>
+                <button id="rdSaveBalancesBtn" class="btn btn-primary" style="height:32px;padding:0 11px;white-space:nowrap;font-size:11.5px" type="button">校准三平台余额</button>
+              </div>
             </div>
           </div>
 
-          <h4 class="sub-head" style="margin-bottom:6px">AI 待执行真实交易指令单（官方 App 下单后点「我已成交」回写）</h4>
+          <!-- 指令生成与风控策略参数栏 -->
+          <div class="toolbar-row" style="margin-bottom:12px">
+            <label title="已过 T+7 持仓扣卖出费后净收益率达到此线即生成跨平台最优止盈卖单"><span>止盈线%</span><input id="rdStratTp" class="ctrl-input" type="number" min="2" max="200" step="1" value="12" style="width:68px" /></label>
+            <label title="已过 T+7 持仓扣卖出费后净亏损达到此线即生成风控止损卖单"><span>止损线%</span><input id="rdStratSl" class="ctrl-input" type="number" min="2" max="80" step="1" value="8" style="width:68px" /></label>
+            <label title="单个饰品最大占用总资产比例"><span>单品上限%</span><input id="rdStratMaxW" class="ctrl-input" type="number" min="5" max="100" step="5" value="30" style="width:72px" /></label>
+            <label title="单次最多生成多少条买入指令"><span>最大买单数</span><input id="rdStratMaxBuy" class="ctrl-input" type="number" min="1" max="25" step="1" value="6" style="width:72px" /></label>
+            <label class="inline-check" style="align-self:flex-end;padding-bottom:6px" title="自动在 <¥50 / ¥50-99 / ¥100-299 / ¥300-999 / ≥¥1000 五个价位档分散建仓并回收各平台零头余额多买">
+              <input id="rdStratDiversify" type="checkbox" checked />
+              <span>5档分散+零头多买</span>
+            </label>
+            <label class="inline-check" style="align-self:flex-end;padding-bottom:6px" title="当无余额平台存在明显更低挂单价时附带省钱充值提示">
+              <input id="rdStratCrossHint" type="checkbox" checked />
+              <span>跨平台低价提示</span>
+            </label>
+            <div style="display:flex;gap:6px;align-self:flex-end;margin-left:auto">
+              <button id="rdSaveStratBtn" class="btn btn-ghost" style="height:30px;padding:0 10px;font-size:12px" type="button">保存策略参数</button>
+              <button id="rdClearTicketsBtn" class="btn btn-ghost" style="height:30px;padding:0 10px;font-size:12px" type="button">清空待办指令</button>
+            </div>
+          </div>
+
+          <h4 class="sub-head" style="margin-bottom:6px">AI 待执行真实交易指令单（按各平台可用余额智能路由 · 官方 App 下单后点「我已成交」弹窗确认）</h4>
           <div class="table-wrap" style="margin-bottom:14px">
             <table>
               <thead>
                 <tr>
-                  <th>动作</th><th>平台</th><th>饰品（一键复制英文名）</th>
+                  <th>动作</th><th>建议执行平台</th><th>饰品 · 价位档（一键复制）</th>
                   <th class="is-num">建议限价</th><th class="is-num">数量</th><th class="is-num">预期净收益</th>
-                  <th>建议理由与卖出路由</th><th>操作</th>
+                  <th>量化依据 · 跨平台最优卖出路由</th><th>操作</th>
                 </tr>
               </thead>
-              <tbody id="rdTicketsBody"><tr><td colspan="8" class="table-empty">暂无待执行指令单；填写余额后点击右上角「生成今日交易指令单」</td></tr></tbody>
+              <tbody id="rdTicketsBody"><tr><td colspan="8" class="table-empty">暂无待执行指令单；填写或同步余额后点击右上角「生成今日交易指令单」</td></tr></tbody>
             </table>
           </div>
 
           <div class="card-head" style="margin-bottom:6px">
-            <h4 class="sub-head" style="margin:0">真实持仓明细（含 CS2 T+7 解锁倒计时）</h4>
-            <span class="card-sub">支持手工录入你已在官方 App 持有的饰品</span>
+            <div>
+              <h4 class="sub-head" style="margin:0">真实持仓明细（含 CS2 T+7 解锁倒计时 &amp; 跨三平台最优卖出推荐）</h4>
+              <span class="card-sub">Steam 库存满 7 天解锁后可在 BUFF / 悠悠 / C5 任意平台挂售，系统自动测算扣费净到手最高平台</span>
+            </div>
+            <button id="rdToggleCsvBtn" class="btn btn-ghost" style="height:28px;padding:0 10px;font-size:11.5px" type="button">批量导入 CSV 持仓</button>
           </div>
+
+          <div id="rdCsvImportBox" class="rd-csv-box" style="display:none;margin-bottom:10px">
+            <div class="card-sub" style="margin-bottom:6px">每行一条：<code>平台(BUFF/YOUPIN/C5), 饰品名(中文或英文均可), 数量, 买入单价, 买入日期(YYYY-MM-DD,可选), 备注(可选)</code></div>
+            <textarea id="rdCsvTextarea" class="ctrl-input rd-csv-textarea" rows="4" placeholder="YOUPIN, AK-47 | 红线 (久经沙场), 2, 168.50, 2026-12-15, 存量底仓&#10;C5, 命悬一线武器箱, 10, 13.80, 2026-12-20, 武器箱配置"></textarea>
+            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px">
+              <button id="rdCancelCsvBtn" class="btn btn-ghost" style="height:28px;padding:0 10px;font-size:12px" type="button">收起</button>
+              <button id="rdImportCsvBtn" class="btn btn-primary" style="height:28px;padding:0 12px;font-size:12px" type="button">执行批量导入</button>
+            </div>
+          </div>
+
           <div class="toolbar-row" style="margin-bottom:8px">
-            <label><span>平台</span>
-              <select id="rdAddPlat" class="ctrl-select" style="width:120px">
+            <label><span>买入平台</span>
+              <select id="rdAddPlat" class="ctrl-select" style="width:118px">
                 <option value="BUFF">网易 BUFF</option>
                 <option value="YOUPIN">悠悠有品</option>
                 <option value="C5">C5GAME</option>
               </select>
             </label>
-            <label style="flex:1;min-width:190px"><span>饰品（英文原名或从下拉选择）</span><input id="rdAddItem" class="ctrl-input" list="rdItemDatalist" placeholder="如 AK-47 | Redline (Field-Tested)" /><datalist id="rdItemDatalist"></datalist></label>
-            <label><span>数量</span><input id="rdAddQty" class="ctrl-input" type="number" min="1" step="1" value="1" style="width:66px" /></label>
-            <label><span>买入价(¥)</span><input id="rdAddPrice" class="ctrl-input" type="number" min="0.01" step="0.01" placeholder="成交价" style="width:96px" /></label>
-            <label><span>买入日</span><input id="rdAddDate" class="ctrl-input" type="date" style="width:136px" /></label>
+            <label style="flex:1;min-width:200px"><span>饰品（支持中文名或英文原名）</span><input id="rdAddItem" class="ctrl-input" list="rdItemDatalist" placeholder="如 AK-47 | 红线 (久经沙场) 或英文名" /><datalist id="rdItemDatalist"></datalist></label>
+            <label><span>数量</span><input id="rdAddQty" class="ctrl-input" type="number" min="1" step="1" value="1" style="width:64px" /></label>
+            <label><span>买入单价(¥)</span><input id="rdAddPrice" class="ctrl-input" type="number" min="0.01" step="0.01" placeholder="成交价" style="width:94px" /></label>
+            <label><span>买入日</span><input id="rdAddDate" class="ctrl-input" type="date" style="width:134px" /></label>
+            <label class="inline-check" style="align-self:flex-end;padding-bottom:6px" title="勾选表示刚刚用账面平台余额新买（从该平台现金扣款）；不勾选表示录入早先已持有的存量饰品（自动计入累计本金）">
+              <input id="rdAddDeductCash" type="checkbox" />
+              <span>扣该平台现金</span>
+            </label>
             <button id="rdAddHoldingBtn" class="btn btn-ghost" style="height:32px;align-self:flex-end" type="button">录入持仓</button>
           </div>
+
           <div class="table-wrap" style="margin-bottom:14px">
             <table>
               <thead>
                 <tr>
-                  <th>平台</th><th>饰品</th><th>买入日</th><th>解锁日</th><th>状态</th>
-                  <th class="is-num">数量</th><th class="is-num">买入成本</th><th class="is-num">最新参考价</th><th class="is-num">浮动盈亏</th><th>操作</th>
+                  <th>买入平台</th><th>饰品 · 档位</th><th>买入日</th><th>解锁日</th><th>状态</th>
+                  <th class="is-num">数量</th><th class="is-num">买入成本</th><th>最优卖平台 &amp; 现价</th><th class="is-num">扣费净盈亏 (浮盈)</th><th>操作</th>
                 </tr>
               </thead>
               <tbody id="rdHoldingsBody"><tr><td colspan="10" class="table-empty">暂无真实持仓记录</td></tr></tbody>
             </table>
           </div>
 
-          <h4 class="sub-head" style="margin-bottom:6px">真实成交流水（已确认回写 · 同步归档至训练库）</h4>
-          <div class="table-wrap" style="margin-bottom:14px">
-            <table>
-              <thead>
-                <tr>
-                  <th>日期</th><th>动作</th><th>平台</th><th>饰品</th><th class="is-num">数量</th>
-                  <th class="is-num">实际成交价</th><th class="is-num">手续费</th><th class="is-num">净盈亏</th>
-                </tr>
-              </thead>
-              <tbody id="rdFillsBody"><tr><td colspan="8" class="table-empty">暂无已确认的真实成交记录</td></tr></tbody>
-            </table>
+          <div class="grid-2" style="margin-bottom:14px">
+            <article class="card ap-subcard">
+              <div class="card-head" style="margin-bottom:8px">
+                <div>
+                  <h3>真实总资产净值曲线 &amp; 充提记录</h3>
+                  <span class="card-sub" id="rdCurveSub">追踪三平台现金 + 真实持仓 + 外部钱包总权益对比投入本金</span>
+                </div>
+              </div>
+              <div class="chart-frame" style="margin-bottom:10px;padding:8px">
+                <canvas id="rdEquityChart" width="560" height="195"></canvas>
+              </div>
+              <div class="table-wrap" style="max-height:150px;overflow-y:auto">
+                <table>
+                  <thead>
+                    <tr><th>日期</th><th>类型</th><th>平台</th><th class="is-num">金额</th><th class="is-num">提现费</th><th class="is-num">实际到账</th></tr>
+                  </thead>
+                  <tbody id="rdWalletLedgerBody"><tr><td colspan="6" class="table-empty">暂无钱包充提划转记录</td></tr></tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="card ap-subcard">
+              <div class="card-head" style="margin-bottom:8px">
+                <div>
+                  <h3>真实成交流水（17 维特征已归档训练库）</h3>
+                  <span class="card-sub" id="rdFillsSub">满 T+7 平仓自动以 1.5× 实盘权重喂给每 2 周递归自优化器</span>
+                </div>
+              </div>
+              <div class="table-wrap" style="max-height:368px;overflow-y:auto">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>日期</th><th>动作</th><th>平台</th><th>饰品</th><th class="is-num">数量</th>
+                      <th class="is-num">实际成交价</th><th class="is-num">卖出费</th><th class="is-num">净盈亏</th>
+                    </tr>
+                  </thead>
+                  <tbody id="rdFillsBody"><tr><td colspan="8" class="table-empty">暂无已确认的真实成交记录</td></tr></tbody>
+                </table>
+              </div>
+            </article>
           </div>
 
           <div class="grid-2">
             <article class="card ap-subcard">
               <div class="card-head" style="margin-bottom:8px">
-                <div><h3>C5GAME 官方 OpenAPI 密钥（加密保险箱）</h3><span class="card-sub" id="rdC5StatusText">未配置</span></div>
+                <div><h3>C5GAME 官方 OpenAPI 密钥（加密保险箱 · 只读同步余额）</h3><span class="card-sub" id="rdC5StatusText">未配置</span></div>
               </div>
               <div class="llm-form-fields">
-                <label class="llm-field"><span>C5 app-key（只写不读）</span><input id="rdC5AppKey" class="ctrl-input" type="password" autocomplete="new-password" placeholder="粘贴 C5 官网个人中心申请的 app-key" /></label>
-                <label class="llm-field"><span>C5 app-secret（可选）</span><input id="rdC5AppSecret" class="ctrl-input" type="password" autocomplete="new-password" placeholder="可选，用于官方接口签名校验" /></label>
-                <small class="llm-field-hint" id="rdC5Hint">仅以 AES-256-GCM 加密保存在 data/c5_api_key.enc（已 gitignore），不保存登录密码或 Cookie。</small>
+                <label class="llm-field"><span>C5 app-key（只写不读）</span><input id="rdC5AppKey" class="ctrl-input" type="password" autocomplete="new-password" placeholder="粘贴 C5 开放平台个人中心申请的 app-key" /></label>
+                <label class="llm-field"><span>C5 app-secret（可选）</span><input id="rdC5AppSecret" class="ctrl-input" type="password" autocomplete="new-password" placeholder="可选，用于签名校验" /></label>
+                <small class="llm-field-hint" id="rdC5Hint">仅以 AES-256-GCM 加密保存在 data/c5_api_key.enc（已 gitignore），支持一键调用官方 /merchant/account/v2/balance 只读同步余额，绝不保存登录密码或 Cookie。</small>
               </div>
-              <div style="display:flex;justify-content:space-between;gap:8px;margin-top:8px">
+              <div style="display:flex;justify-content:space-between;gap:8px;margin-top:8px;flex-wrap:wrap">
                 <button id="rdC5ClearBtn" class="btn btn-ghost" type="button">清除</button>
-                <button id="rdC5SaveBtn" class="btn btn-primary" type="button">加密保存 C5 密钥</button>
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  <button id="rdC5TestBtn" class="btn btn-ghost" type="button">测试 C5 连接</button>
+                  <button id="rdC5SyncBtn" class="btn btn-ghost" type="button">同步 C5 余额</button>
+                  <button id="rdC5SaveBtn" class="btn btn-primary" type="button">加密保存 C5 密钥</button>
+                </div>
               </div>
             </article>
 
@@ -1161,7 +1277,7 @@
                   </select>
                 </label>
                 <label class="llm-field"><span>Webhook URL（只写不读）</span><input id="rdWhUrl" class="ctrl-input" type="password" autocomplete="new-password" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." /></label>
-                <small class="llm-field-hint" id="rdWhHint">生成新指令单时自动推送到你的手机，方便直接打开官方 App 成交。</small>
+                <small class="llm-field-hint" id="rdWhHint">生成新指令单或每 30 分钟巡检发现解锁持仓触发止盈/止损时自动推送到你的手机。</small>
               </div>
               <div style="display:flex;justify-content:space-between;gap:8px;margin-top:8px">
                 <button id="rdWhClearBtn" class="btn btn-ghost" type="button">清除</button>
@@ -1453,6 +1569,50 @@
       </div>
     </div>
 
-    <script src="/assets/app.js?v=1.16.0"></script>
+    <!-- 真实账户成交确认与跨平台结算弹窗 -->
+    <div id="rdConfirmModal" class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="确认真实成交">
+      <div class="drawer-card" style="width:min(520px,100%)">
+        <div class="card-head" style="margin-bottom:10px">
+          <div>
+            <h3 id="rdModalTitle">确认真实成交并回写账本</h3>
+            <span class="card-sub" id="rdModalSub">严格按官方 App 实际成交平台、单价与件数入账，自动捕获 17 维特征快照</span>
+          </div>
+          <button id="rdModalCloseBtn" class="btn btn-ghost btn-icon" type="button">✕</button>
+        </div>
+        <div id="rdModalItemBox" class="steamdt-status-box" style="margin-bottom:10px"></div>
+        <div class="llm-form-fields">
+          <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px">
+            <label class="llm-field">
+              <span>实际成交平台</span>
+              <select id="rdModalPlatform" class="ctrl-select">
+                <option value="BUFF">网易 BUFF (卖2.5%)</option>
+                <option value="YOUPIN">悠悠有品 (卖2.0%)</option>
+                <option value="C5">C5GAME (卖2.0%)</option>
+              </select>
+            </label>
+            <label class="llm-field">
+              <span>实际成交单价 (¥)</span>
+              <input id="rdModalPrice" class="ctrl-input" type="number" min="0.01" step="0.01" />
+            </label>
+            <label class="llm-field">
+              <span>实际成交件数</span>
+              <input id="rdModalQty" class="ctrl-input" type="number" min="1" step="1" value="1" />
+            </label>
+          </div>
+          <label class="llm-field">
+            <span>备注（可选）</span>
+            <input id="rdModalNote" class="ctrl-input" type="text" placeholder="如：悠悠求购成交 / 跨平台转 C5 止盈卖出" />
+          </label>
+        </div>
+        <div id="rdModalPreview" class="rd-modal-preview"></div>
+        <div id="rdModalNotice" class="llm-form-notice is-err" style="display:none"></div>
+        <div class="llm-form-actions">
+          <button id="rdModalCancelBtn" class="btn btn-ghost" type="button">取消</button>
+          <button id="rdModalSubmitBtn" class="btn btn-primary" type="button">确认回写真实账本</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="/assets/app.js?v=1.17.0"></script>
   </body>
 </html>

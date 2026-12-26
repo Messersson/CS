@@ -43,16 +43,22 @@ from .real_desk import (
     build_real_desk_snapshot,
     cancel_ticket,
     clear_c5_api_key,
+    clear_pending_tickets,
     clear_webhook_config,
     confirm_ticket_execution,
     delete_holding_manual,
     export_real_fills_csv,
+    fetch_c5_balance_readonly,
     generate_real_tickets,
+    import_holdings_csv,
     save_c5_api_key,
     save_webhook_config,
     sell_holding_manual,
     send_webhook_alert,
+    sync_c5_balance_to_ledger,
+    transfer_real_wallet,
     update_platform_balances,
+    update_real_strategy,
 )
 from .training_manifest import build_training_data_inventory
 
@@ -397,9 +403,28 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 status = clear_steamdt_api_key(slot=slot)
                 self._send_json({"ok": True, "steamdt": status})
             elif parsed.path == "/api/real-desk/balances":
-                self._send_json({"ok": True, "desk": update_platform_balances(body.get("balances") or {})})
+                sync_cap = bool(body.get("sync_capital", True))
+                self._send_json({"ok": True, "desk": update_platform_balances(body.get("balances") or {}, sync_capital=sync_cap)})
+            elif parsed.path == "/api/real-desk/strategy":
+                self._send_json({"ok": True, "desk": update_real_strategy(body)})
+            elif parsed.path == "/api/real-desk/wallet/transfer":
+                self._send_json(
+                    {
+                        "ok": True,
+                        "desk": transfer_real_wallet(
+                            direction=str(body.get("direction") or ""),
+                            platform=str(body.get("platform") or "BUFF"),
+                            amount=float(body.get("amount", 0.0)),
+                            note=str(body.get("note") or ""),
+                        ),
+                    }
+                )
             elif parsed.path == "/api/real-desk/tickets/generate":
-                self._send_json({"ok": True, "desk": generate_real_tickets(max_buy_tickets=int(body.get("max_buy_tickets", 5)))})
+                strat_ov = body.get("strategy") if isinstance(body.get("strategy"), dict) else None
+                max_bt = int(body["max_buy_tickets"]) if body.get("max_buy_tickets") not in (None, "") else None
+                self._send_json({"ok": True, "desk": generate_real_tickets(max_buy_tickets=max_bt, strategy_overrides=strat_ov)})
+            elif parsed.path == "/api/real-desk/tickets/clear":
+                self._send_json({"ok": True, "desk": clear_pending_tickets()})
             elif parsed.path == "/api/real-desk/tickets/confirm":
                 self._send_json(
                     {
@@ -426,9 +451,13 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                             buy_price=float(body.get("buy_price", 0.0)),
                             buy_date=str(body.get("buy_date") or "") or None,
                             note=str(body.get("note") or ""),
+                            deduct_cash=bool(body.get("deduct_cash", False)),
                         ),
                     }
                 )
+            elif parsed.path == "/api/real-desk/holdings/import":
+                snap = import_holdings_csv(str(body.get("csv_text") or ""))
+                self._send_json({"ok": True, "imported_count": snap.get("imported_count", 0), "desk": snap})
             elif parsed.path == "/api/real-desk/holdings/sell":
                 self._send_json(
                     {
@@ -447,6 +476,12 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/real-desk/c5/config":
                 st = save_c5_api_key(str(body.get("app_key") or ""), str(body.get("app_secret") or ""))
                 self._send_json({"ok": True, "c5_api": st, "desk": build_real_desk_snapshot()})
+            elif parsed.path == "/api/real-desk/c5/test":
+                res = fetch_c5_balance_readonly()
+                self._send_json(res, status=200 if res.get("ok") else 400)
+            elif parsed.path == "/api/real-desk/c5/sync":
+                res = sync_c5_balance_to_ledger()
+                self._send_json(res, status=200 if res.get("ok") else 400)
             elif parsed.path == "/api/real-desk/c5/delete":
                 st = clear_c5_api_key()
                 self._send_json({"ok": True, "c5_api": st, "desk": build_real_desk_snapshot()})
