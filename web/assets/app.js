@@ -112,7 +112,7 @@ const DEFAULT_MODEL_IDS = [
 ];
 
 const MODEL_COLORS = ["#3b82f6", "#f04b52", "#19c37d", "#f59e0b", "#a78bfa", "#06b6d4", "#ec4899"];
-const VIEWS = ["overview", "radar", "flow", "buy", "models", "backtest", "paper", "autopilot", "tracker", "agents"];
+const VIEWS = ["overview", "radar", "flow", "buy", "models", "backtest", "paper", "autopilot", "realdesk", "tracker", "agents"];
 
 function byId(id) {
   return document.getElementById(id);
@@ -3003,6 +3003,7 @@ function activateView(name, { syncHash = true } = {}) {
   }
   if (name === "buy" && !state.buyLoaded) runBuyRanking();
   if (name === "paper" && !state.paperLoaded) loadPaperStatus();
+  if (name === "realdesk") loadRealDesk();
   if (name === "autopilot" && !state.autopilotLoaded) {
     state.autopilotLoaded = true;
     loadAutopilotJournal();
@@ -3754,6 +3755,219 @@ async function loadPlatformCompare(itemId, expectedReturn = 0, refresh = false) 
   } catch (_) {}
 }
 
+function renderRealDesk(desk) {
+  if (!desk) return;
+  const s = desk.summary || {};
+  const bal = desk.balances || {};
+  if (byId("rdTotalEquity")) byId("rdTotalEquity").textContent = money(s.total_equity);
+  if (byId("rdEquityFoot")) byId("rdEquityFoot").textContent = `现金 ${money(s.total_cash)} · 持仓 ${money(s.inventory_value)}`;
+  if (byId("rdTotalCash")) byId("rdTotalCash").textContent = money(s.total_cash);
+  if (byId("rdCashFoot")) byId("rdCashFoot").textContent = `BUFF ${money(bal.BUFF)} · 悠悠 ${money(bal.YOUPIN)} · C5 ${money(bal.C5)}`;
+  const upEl = byId("rdUnrealized");
+  if (upEl) {
+    const u = Number(s.unrealized_pnl || 0);
+    upEl.textContent = `${u >= 0 ? "+" : ""}${money(u)}`;
+    upEl.className = `kpi-value ${u > 0 ? "is-up" : u < 0 ? "is-down" : ""}`;
+  }
+  if (byId("rdHoldCount")) byId("rdHoldCount").textContent = `${s.holding_count || 0} 笔`;
+  if (byId("rdRealizedFoot")) byId("rdRealizedFoot").textContent = `已实现 ${money(s.realized_pnl)} · 已付费用 ${money(s.total_fees_paid)}`;
+  if (byId("rdCashOut")) byId("rdCashOut").textContent = money(s.cash_out_equity);
+  if (byId("rdPendingFoot")) byId("rdPendingFoot").textContent = `待执行指令 ${s.pending_ticket_count || 0} 条`;
+
+  ["BUFF", "YOUPIN", "C5"].forEach((k) => {
+    const el = byId(`rdBal${k}`);
+    if (el && document.activeElement !== el) el.value = Number(bal[k] || 0).toFixed(2);
+  });
+
+  // C5 API & Webhook masked status
+  const c5 = desk.c5_api || {};
+  if (byId("rdC5StatusText")) byId("rdC5StatusText").textContent = c5.configured ? `已加密 · ${c5.masked_key} (${c5.fingerprint})` : "未配置";
+  if (byId("rdC5ClearBtn")) byId("rdC5ClearBtn").disabled = !c5.configured;
+  const wh = desk.webhook || {};
+  if (byId("rdWhStatusText")) byId("rdWhStatusText").textContent = wh.configured ? `已加密 · ${wh.channel} (${wh.masked_url})` : "未配置";
+  if (byId("rdWhClearBtn")) byId("rdWhClearBtn").disabled = !wh.configured;
+  if (byId("rdWhTestBtn")) byId("rdWhTestBtn").disabled = !wh.configured;
+
+  // Populate item datalist
+  const dl = byId("rdItemDatalist");
+  if (dl && !dl.children.length && state.items?.length) {
+    dl.innerHTML = state.items.slice(0, 800).map((it) => `<option value="${escapeHtml(it.item_id)}">${escapeHtml(it.display_name || it.item_id)}</option>`).join("");
+  }
+
+  // Pending tickets table
+  const tb = byId("rdTicketsBody");
+  if (tb) {
+    const pts = desk.pending_tickets || [];
+    tb.innerHTML = pts.length
+      ? pts.map((t) => {
+          const isBuy = t.action === "BUY";
+          return `<tr>
+            <td><span class="pill ${isBuy ? "pill-brand" : "pill-up"}">${isBuy ? "买入" : "卖出"}</span></td>
+            <td><strong>${escapeHtml(t.platform_label || t.platform)}</strong></td>
+            <td><span title="${escapeHtml(t.item_id)}">${escapeHtml(itemName(t.item_id))}</span> <button type="button" class="ap-inline-link" data-rd-copy="${escapeHtml(t.item_id)}">复制</button></td>
+            <td class="is-num">${money(t.suggested_price)}</td>
+            <td class="is-num">${t.qty}</td>
+            <td class="is-num ${Number(t.est_net_return) >= 0 ? "is-up" : "is-down"}">${signedPercent(t.est_net_return)}</td>
+            <td><span class="card-sub">${escapeHtml(t.reason || "")}</span></td>
+            <td style="white-space:nowrap">
+              <button type="button" class="btn btn-primary" style="height:24px;padding:0 8px;font-size:11px" data-rd-confirm="${escapeHtml(t.ticket_id)}" data-rd-px="${t.suggested_price}" data-rd-qty="${t.qty}" data-rd-plat="${escapeHtml(t.platform)}">我已成交</button>
+              <button type="button" class="btn btn-ghost" style="height:24px;padding:0 7px;font-size:11px" data-rd-cancel="${escapeHtml(t.ticket_id)}">忽略</button>
+            </td>
+          </tr>`;
+        }).join("")
+      : `<tr><td colspan="8" class="table-empty">暂无待执行指令单；填写余额后点击右上角「生成今日交易指令单」</td></tr>`;
+    tb.querySelectorAll("[data-rd-copy]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        navigator.clipboard?.writeText(btn.dataset.rdCopy || "");
+        setStatus(`已复制：${btn.dataset.rdCopy}`);
+      });
+    });
+    tb.querySelectorAll("[data-rd-confirm]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pxStr = prompt(`请输入你在官方 App 实际成交单价（¥）：`, btn.dataset.rdPx || "");
+        if (!pxStr) return;
+        const px = Number(pxStr);
+        if (!(px > 0)) return setStatus("成交价必须大于 0");
+        const { ok, data } = await postJson("/api/real-desk/tickets/confirm", {
+          ticket_id: btn.dataset.rdConfirm,
+          actual_price: px,
+          actual_qty: Number(btn.dataset.rdQty || 1),
+          actual_platform: btn.dataset.rdPlat,
+        });
+        if (ok && data?.desk) {
+          renderRealDesk(data.desk);
+          renderBanner("rdMessage", "成交已回写真实账本", `已按 ¥${px.toFixed(2)} 更新平台余额与 T+7 锁定持仓，并归档至训练库。`);
+        } else {
+          renderBanner("rdMessage", "回写失败", data?.error || "未知错误");
+        }
+      });
+    });
+    tb.querySelectorAll("[data-rd-cancel]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const { ok, data } = await postJson("/api/real-desk/tickets/cancel", { ticket_id: btn.dataset.rdCancel });
+        if (ok && data?.desk) renderRealDesk(data.desk);
+      });
+    });
+  }
+
+  // Holdings table
+  const hb = byId("rdHoldingsBody");
+  if (hb) {
+    const hs = desk.holdings || [];
+    hb.innerHTML = hs.length
+      ? hs.map((h) => {
+          const u = Number(h.unrealized_pnl || 0);
+          const status = h.unlocked ? `<span class="pill pill-up">可卖出</span>` : `<span class="pill pill-warn">T+7 锁 ${h.days_to_unlock}天</span>`;
+          return `<tr>
+            <td><strong>${escapeHtml(h.platform_label || h.platform)}</strong></td>
+            <td><span class="clickable-item" data-rd-item="${escapeHtml(h.item_id)}">${escapeHtml(itemName(h.item_id))}</span></td>
+            <td>${escapeHtml(h.buy_date)}</td>
+            <td>${escapeHtml(h.unlock_date)}</td>
+            <td>${status}</td>
+            <td class="is-num">${h.qty}</td>
+            <td class="is-num">${money(h.cost_basis)}</td>
+            <td class="is-num">${money(h.mark_price)}</td>
+            <td class="is-num ${u >= 0 ? "is-up" : "is-down"}"><b>${u >= 0 ? "+" : ""}${money(u)} (${signedPercent(h.unrealized_return)})</b></td>
+          </tr>`;
+        }).join("")
+      : `<tr><td colspan="9" class="table-empty">暂无真实持仓记录</td></tr>`;
+    hb.querySelectorAll("[data-rd-item]").forEach((el) => {
+      el.addEventListener("click", () => jumpToItem(el.dataset.rdItem));
+    });
+  }
+}
+
+async function loadRealDesk() {
+  try {
+    const res = await fetchJson("/api/real-desk/status");
+    if (res?.desk) renderRealDesk(res.desk);
+  } catch (err) {
+    renderBanner("rdMessage", "读取真实账户失败", err.message || String(err));
+  }
+}
+
+function initRealDeskEvents() {
+  byId("rdRefreshBtn")?.addEventListener("click", loadRealDesk);
+  byId("rdSaveBalancesBtn")?.addEventListener("click", async () => {
+    const balances = {
+      BUFF: Number(byId("rdBalBUFF")?.value || 0),
+      YOUPIN: Number(byId("rdBalYOUPIN")?.value || 0),
+      C5: Number(byId("rdBalC5")?.value || 0),
+    };
+    const { ok, data } = await postJson("/api/real-desk/balances", { balances });
+    if (ok && data?.desk) {
+      renderRealDesk(data.desk);
+      setStatus("三平台真实余额已更新");
+    }
+  });
+  byId("rdGenerateBtn")?.addEventListener("click", async () => {
+    const btn = byId("rdGenerateBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const { ok, data } = await postJson("/api/real-desk/tickets/generate", { max_buy_tickets: 5 });
+      if (ok && data?.desk) {
+        renderRealDesk(data.desk);
+        setStatus(`已更新指令单（待执行 ${data.desk.summary?.pending_ticket_count || 0} 条）`);
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+  byId("rdAddHoldingBtn")?.addEventListener("click", async () => {
+    const { ok, data } = await postJson("/api/real-desk/holdings/add", {
+      platform: byId("rdAddPlat")?.value || "BUFF",
+      item_id: byId("rdAddItem")?.value || "",
+      qty: Number(byId("rdAddQty")?.value || 1),
+      buy_price: Number(byId("rdAddPrice")?.value || 0),
+      buy_date: byId("rdAddDate")?.value || "",
+    });
+    if (ok && data?.desk) {
+      renderRealDesk(data.desk);
+      if (byId("rdAddItem")) byId("rdAddItem").value = "";
+      if (byId("rdAddPrice")) byId("rdAddPrice").value = "";
+      setStatus("真实持仓已录入并启动 T+7 锁定倒计时");
+    } else {
+      renderBanner("rdMessage", "录入持仓失败", data?.error || "请检查输入");
+    }
+  });
+  byId("rdC5SaveBtn")?.addEventListener("click", async () => {
+    const kEl = byId("rdC5AppKey"), sEl = byId("rdC5AppSecret");
+    const { ok, data } = await postJson("/api/real-desk/c5/config", { app_key: kEl?.value || "", app_secret: sEl?.value || "" });
+    if (kEl) kEl.value = "";
+    if (sEl) sEl.value = "";
+    if (ok && data?.desk) {
+      renderRealDesk(data.desk);
+      setStatus("C5 官方 OpenAPI 密钥已 AES-256-GCM 加密保存");
+    } else {
+      renderBanner("rdMessage", "保存 C5 密钥失败", data?.error || "未知错误");
+    }
+  });
+  byId("rdC5ClearBtn")?.addEventListener("click", async () => {
+    if (!confirm("确认清除本地加密的 C5GAME OpenAPI 密钥？")) return;
+    const { ok, data } = await postJson("/api/real-desk/c5/delete", {});
+    if (ok && data?.desk) renderRealDesk(data.desk);
+  });
+  byId("rdWhSaveBtn")?.addEventListener("click", async () => {
+    const uEl = byId("rdWhUrl");
+    const { ok, data } = await postJson("/api/real-desk/webhook/config", { url: uEl?.value || "", channel: byId("rdWhChannel")?.value || "feishu" });
+    if (uEl) uEl.value = "";
+    if (ok && data?.desk) {
+      renderRealDesk(data.desk);
+      setStatus("通知 Webhook 已加密保存");
+    } else {
+      renderBanner("rdMessage", "保存 Webhook 失败", data?.error || "未知错误");
+    }
+  });
+  byId("rdWhTestBtn")?.addEventListener("click", async () => {
+    const { ok, data } = await postJson("/api/real-desk/webhook/test", {});
+    renderBanner("rdMessage", ok ? "Webhook 测试发送成功" : "Webhook 测试失败", ok ? "请查看手机/机器人消息。" : (data?.error || "请检查地址"));
+  });
+  byId("rdWhClearBtn")?.addEventListener("click", async () => {
+    const { ok, data } = await postJson("/api/real-desk/webhook/delete", {});
+    if (ok && data?.desk) renderRealDesk(data.desk);
+  });
+}
+
 function setSteamdtNotice(msg, ok = true) {
   const el = byId("steamdtKeyNotice");
   if (!el) return;
@@ -3899,6 +4113,7 @@ async function init() {
     loadPlatformCompare(byId("itemSelect")?.value || "", 0, false);
   });
   initSteamdtKeyModal();
+  initRealDeskEvents();
   document.querySelectorAll("[data-mover-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       _mktMoverTab = btn.dataset.moverTab || "gainers";

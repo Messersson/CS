@@ -2294,6 +2294,48 @@ tbody tr:hover td {
   border: 1px solid rgba(16, 185, 129, 0.4);
 }
 
+/* ---- Real Account Desk ---- */
+
+.rd-balance-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 960px) {
+  .rd-balance-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.rd-plat-box {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  padding: 10px 12px;
+  display: grid;
+  gap: 8px;
+}
+
+.rd-plat-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.rd-plat-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rd-plat-row .ctrl-input {
+  flex: 1;
+  min-width: 0;
+}
+
 @media (max-width: 1120px) {
   .mkt-overview-strip {
     grid-template-columns: minmax(0, 1fr);

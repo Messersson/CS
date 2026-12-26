@@ -9,6 +9,18 @@
 
 ---
 
+## [1.15.0] - 2026-12-26
+
+### 新增（Added）
+- **全新「真实账户」托管工作台（`#realdesk` · BUFF / 悠悠有品 / C5GAME 安全半自动执行）**：
+  - 新增 `src/cs_quant/real_desk.py` 与 `/api/real-desk/*` 全套接口（严格零密码、零 Cookie、零 Steam API Key）；
+  - **C5GAME 官方 OpenAPI 密钥加密保险箱**：`AES-256-GCM` 只写不读加密保存 `app-key` / `app-secret` 至 `data/c5_api_key.enc`；
+  - **手机实时通知 Webhook 加密配置**：支持飞书 / 钉钉 / 企业微信 / Server酱 / 通用 JSON POST（加密保存至 `data/alert_webhook.enc`）；
+  - **三平台真实余额 + 真实持仓账本（`data/real_accounts.json`，已 gitignore）**：分平台维护余额与持仓，支持手工录入已有持仓并强制启动 CS2 T+7 锁定倒计时；
+  - **AI 半自动待执行交易指令单**：一键生成跨平台买/卖指令单（附一键复制英文原名与预期净收益），你在官方 App 下单后点 **`我已成交`** 自动更新余额、T+7 锁仓并永久写入训练日志。
+
+---
+
 ## [1.14.1] - 2026-12-26
 
 ### 修复（Fixed）

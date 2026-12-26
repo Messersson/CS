@@ -32,6 +32,7 @@ data/watched_items.json
 data/steamdt_snapshots.jsonl
 data/ai_trade_journal*.jsonl
 data/ai_autopilot_account.json
+data/real_accounts.json
 data/paper_account.json
 data/optimizer_history.jsonl
 data/model_state.json

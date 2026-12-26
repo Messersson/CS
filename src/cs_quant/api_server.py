@@ -38,6 +38,19 @@ from .ai_autopilot import (
 from .market_boards import evaluate_board_forecasts
 from .market_overview import fetch_broad_market_index, get_market_overview
 from .platform_compare import analyze_platform_quotes, compare_item_platforms, fetch_batch_platform_quotes
+from .real_desk import (
+    add_manual_holding,
+    build_real_desk_snapshot,
+    cancel_ticket,
+    clear_c5_api_key,
+    clear_webhook_config,
+    confirm_ticket_execution,
+    generate_real_tickets,
+    save_c5_api_key,
+    save_webhook_config,
+    send_webhook_alert,
+    update_platform_balances,
+)
 from .training_manifest import build_training_data_inventory
 
 _NAMES_CACHE: tuple[float, dict[str, str]] | None = None
@@ -238,6 +251,8 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 self._handle_paper_status()
             elif parsed.path == "/api/autopilot/account":
                 self._send_json({"autopilot": build_autopilot_snapshot(load_autopilot_account())})
+            elif parsed.path == "/api/real-desk/status":
+                self._send_json({"ok": True, "desk": build_real_desk_snapshot()})
             elif parsed.path == "/api/autopilot/journal":
                 params = parse_qs(parsed.query)
                 action = params.get("action", [""])[0].strip() or None
@@ -370,6 +385,54 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 slot = str(body.get("slot") or "primary").strip().lower()
                 status = clear_steamdt_api_key(slot=slot)
                 self._send_json({"ok": True, "steamdt": status})
+            elif parsed.path == "/api/real-desk/balances":
+                self._send_json({"ok": True, "desk": update_platform_balances(body.get("balances") or {})})
+            elif parsed.path == "/api/real-desk/tickets/generate":
+                self._send_json({"ok": True, "desk": generate_real_tickets(max_buy_tickets=int(body.get("max_buy_tickets", 5)))})
+            elif parsed.path == "/api/real-desk/tickets/confirm":
+                self._send_json(
+                    {
+                        "ok": True,
+                        "desk": confirm_ticket_execution(
+                            str(body.get("ticket_id") or ""),
+                            float(body.get("actual_price", 0.0)),
+                            actual_qty=int(body["actual_qty"]) if body.get("actual_qty") else None,
+                            actual_platform=str(body.get("actual_platform") or "") or None,
+                            note=str(body.get("note") or ""),
+                        ),
+                    }
+                )
+            elif parsed.path == "/api/real-desk/tickets/cancel":
+                self._send_json({"ok": True, "desk": cancel_ticket(str(body.get("ticket_id") or ""))})
+            elif parsed.path == "/api/real-desk/holdings/add":
+                self._send_json(
+                    {
+                        "ok": True,
+                        "desk": add_manual_holding(
+                            platform=str(body.get("platform") or "BUFF"),
+                            item_id=str(body.get("item_id") or ""),
+                            qty=int(body.get("qty", 1)),
+                            buy_price=float(body.get("buy_price", 0.0)),
+                            buy_date=str(body.get("buy_date") or "") or None,
+                            note=str(body.get("note") or ""),
+                        ),
+                    }
+                )
+            elif parsed.path == "/api/real-desk/c5/config":
+                st = save_c5_api_key(str(body.get("app_key") or ""), str(body.get("app_secret") or ""))
+                self._send_json({"ok": True, "c5_api": st, "desk": build_real_desk_snapshot()})
+            elif parsed.path == "/api/real-desk/c5/delete":
+                st = clear_c5_api_key()
+                self._send_json({"ok": True, "c5_api": st, "desk": build_real_desk_snapshot()})
+            elif parsed.path == "/api/real-desk/webhook/config":
+                st = save_webhook_config(str(body.get("url") or ""), str(body.get("channel") or "feishu"))
+                self._send_json({"ok": True, "webhook": st, "desk": build_real_desk_snapshot()})
+            elif parsed.path == "/api/real-desk/webhook/test":
+                res = send_webhook_alert("测试通知", "CS QUANT PRO 真实账户半自动指令台已连通。")
+                self._send_json(res, status=200 if res.get("ok") else 400)
+            elif parsed.path == "/api/real-desk/webhook/delete":
+                st = clear_webhook_config()
+                self._send_json({"ok": True, "webhook": st, "desk": build_real_desk_snapshot()})
             elif parsed.path == "/api/market/platform-compare/batch":
                 items_in = body.get("items") or []
                 if not isinstance(items_in, list):

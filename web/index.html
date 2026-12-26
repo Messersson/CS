@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.14.1" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.15.0" />
   </head>
   <body>
     <!-- 顶部全局命令栏（替代占空间的侧栏） -->
@@ -26,6 +26,7 @@
         <button class="nav-tab" type="button" data-view-target="backtest">策略回测</button>
         <button class="nav-tab" type="button" data-view-target="paper">模拟实盘</button>
         <button class="nav-tab" type="button" data-view-target="autopilot">AI 托管</button>
+        <button class="nav-tab" type="button" data-view-target="realdesk">真实账户</button>
         <button class="nav-tab" type="button" data-view-target="tracker">误差追踪</button>
         <button class="nav-tab" type="button" data-view-target="agents">智能体</button>
       </nav>
@@ -1017,6 +1018,149 @@
         </article>
       </section>
 
+      <!-- ==================== 8b. 真实账户（C5 官方 API 加密接入 + 三平台半自动指令台） ==================== -->
+      <section class="view-panel" data-view="realdesk">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h3>真实账户托管工作台（BUFF · 悠悠有品 · C5GAME）</h3>
+              <span class="card-sub">零密码 · 零 Cookie · 仅以 AES-256-GCM 加密保存 C5 官方 app-key 与 Webhook · 人工确认成交防误单</span>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button id="rdRefreshBtn" class="btn btn-ghost" type="button">刷新状态</button>
+              <button id="rdGenerateBtn" class="btn btn-primary" type="button">生成今日交易指令单</button>
+            </div>
+          </div>
+
+          <div id="rdMessage" class="alert-banner" style="display:none;margin-bottom:12px"></div>
+
+          <div class="ap-kpi-grid" style="margin-bottom:12px">
+            <div class="kpi-tile">
+              <div class="kpi-label"><span>三平台总资产</span><span>含实时持仓</span></div>
+              <div class="kpi-value" id="rdTotalEquity">¥0.00</div>
+              <div class="kpi-foot" id="rdEquityFoot">现金 ¥0.00 · 持仓 ¥0.00</div>
+            </div>
+            <div class="kpi-tile">
+              <div class="kpi-label"><span>可用现金合计</span><span>三平台加总</span></div>
+              <div class="kpi-value" id="rdTotalCash">¥0.00</div>
+              <div class="kpi-foot" id="rdCashFoot">BUFF/悠悠/C5</div>
+            </div>
+            <div class="kpi-tile">
+              <div class="kpi-label"><span>持仓浮动盈亏</span><span id="rdHoldCount">0 笔</span></div>
+              <div class="kpi-value" id="rdUnrealized">¥0.00</div>
+              <div class="kpi-foot" id="rdRealizedFoot">已实现 ¥0.00 · 已付费用 ¥0.00</div>
+            </div>
+            <div class="kpi-tile">
+              <div class="kpi-label"><span>预估提现到手</span><span>扣卖出+提现费</span></div>
+              <div class="kpi-value" id="rdCashOut">¥0.00</div>
+              <div class="kpi-foot" id="rdPendingFoot">待执行指令 0 条</div>
+            </div>
+          </div>
+
+          <div class="rd-balance-grid" style="margin-bottom:14px">
+            <div class="rd-plat-box">
+              <div class="rd-plat-head"><strong>网易 BUFF</strong><span class="pill" style="font-size:10px">买0% · 卖2.5% · 提1%</span></div>
+              <div class="rd-plat-row"><input id="rdBalBUFF" class="ctrl-input" type="number" min="0" step="0.01" placeholder="输入 BUFF 真实余额 (¥)" /><small class="card-sub">无个人OpenAPI</small></div>
+            </div>
+            <div class="rd-plat-box">
+              <div class="rd-plat-head"><strong>悠悠有品 (UU)</strong><span class="pill" style="font-size:10px">买0% · 卖2.0% · 提1%</span></div>
+              <div class="rd-plat-row"><input id="rdBalYOUPIN" class="ctrl-input" type="number" min="0" step="0.01" placeholder="输入悠悠真实余额 (¥)" /><small class="card-sub">无个人OpenAPI</small></div>
+            </div>
+            <div class="rd-plat-box">
+              <div class="rd-plat-head"><strong>C5GAME</strong><span class="pill pill-brand" style="font-size:10px">买0% · 卖2.0% · 提1%</span></div>
+              <div class="rd-plat-row"><input id="rdBalC5" class="ctrl-input" type="number" min="0" step="0.01" placeholder="输入 C5 真实余额 (¥)" /><button id="rdSaveBalancesBtn" class="btn btn-primary" style="height:32px;padding:0 12px;white-space:nowrap" type="button">保存余额</button></div>
+            </div>
+          </div>
+
+          <h4 class="sub-head" style="margin-bottom:6px">AI 待执行真实交易指令单（官方 App 下单后点「我已成交」回写）</h4>
+          <div class="table-wrap" style="margin-bottom:14px">
+            <table>
+              <thead>
+                <tr>
+                  <th>动作</th><th>平台</th><th>饰品（一键复制英文名）</th>
+                  <th class="is-num">建议限价</th><th class="is-num">数量</th><th class="is-num">预期净收益</th>
+                  <th>建议理由与卖出路由</th><th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="rdTicketsBody"><tr><td colspan="8" class="table-empty">暂无待执行指令单；填写余额后点击右上角「生成今日交易指令单」</td></tr></tbody>
+            </table>
+          </div>
+
+          <div class="card-head" style="margin-bottom:6px">
+            <h4 class="sub-head" style="margin:0">真实持仓明细（含 CS2 T+7 解锁倒计时）</h4>
+            <span class="card-sub">支持手工录入你已在官方 App 持有的饰品</span>
+          </div>
+          <div class="toolbar-row" style="margin-bottom:8px">
+            <label><span>平台</span>
+              <select id="rdAddPlat" class="ctrl-select" style="width:120px">
+                <option value="BUFF">网易 BUFF</option>
+                <option value="YOUPIN">悠悠有品</option>
+                <option value="C5">C5GAME</option>
+              </select>
+            </label>
+            <label style="flex:1;min-width:190px"><span>饰品（英文原名或从下拉选择）</span><input id="rdAddItem" class="ctrl-input" list="rdItemDatalist" placeholder="如 AK-47 | Redline (Field-Tested)" /><datalist id="rdItemDatalist"></datalist></label>
+            <label><span>数量</span><input id="rdAddQty" class="ctrl-input" type="number" min="1" step="1" value="1" style="width:66px" /></label>
+            <label><span>买入价(¥)</span><input id="rdAddPrice" class="ctrl-input" type="number" min="0.01" step="0.01" placeholder="成交价" style="width:96px" /></label>
+            <label><span>买入日</span><input id="rdAddDate" class="ctrl-input" type="date" style="width:136px" /></label>
+            <button id="rdAddHoldingBtn" class="btn btn-ghost" style="height:32px;align-self:flex-end" type="button">录入持仓</button>
+          </div>
+          <div class="table-wrap" style="margin-bottom:14px">
+            <table>
+              <thead>
+                <tr>
+                  <th>平台</th><th>饰品</th><th>买入日</th><th>解锁日</th><th>状态</th>
+                  <th class="is-num">数量</th><th class="is-num">买入成本</th><th class="is-num">最新参考价</th><th class="is-num">浮动盈亏</th>
+                </tr>
+              </thead>
+              <tbody id="rdHoldingsBody"><tr><td colspan="9" class="table-empty">暂无真实持仓记录</td></tr></tbody>
+            </table>
+          </div>
+
+          <div class="grid-2">
+            <article class="card ap-subcard">
+              <div class="card-head" style="margin-bottom:8px">
+                <div><h3>C5GAME 官方 OpenAPI 密钥（加密保险箱）</h3><span class="card-sub" id="rdC5StatusText">未配置</span></div>
+              </div>
+              <div class="llm-form-fields">
+                <label class="llm-field"><span>C5 app-key（只写不读）</span><input id="rdC5AppKey" class="ctrl-input" type="password" autocomplete="new-password" placeholder="粘贴 C5 官网个人中心申请的 app-key" /></label>
+                <label class="llm-field"><span>C5 app-secret（可选）</span><input id="rdC5AppSecret" class="ctrl-input" type="password" autocomplete="new-password" placeholder="可选，用于官方接口签名校验" /></label>
+                <small class="llm-field-hint" id="rdC5Hint">仅以 AES-256-GCM 加密保存在 data/c5_api_key.enc（已 gitignore），不保存登录密码或 Cookie。</small>
+              </div>
+              <div style="display:flex;justify-content:space-between;gap:8px;margin-top:8px">
+                <button id="rdC5ClearBtn" class="btn btn-ghost" type="button">清除</button>
+                <button id="rdC5SaveBtn" class="btn btn-primary" type="button">加密保存 C5 密钥</button>
+              </div>
+            </article>
+
+            <article class="card ap-subcard">
+              <div class="card-head" style="margin-bottom:8px">
+                <div><h3>手机实时通知 Webhook（加密存储）</h3><span class="card-sub" id="rdWhStatusText">未配置</span></div>
+              </div>
+              <div class="llm-form-fields">
+                <label class="llm-field"><span>通知渠道</span>
+                  <select id="rdWhChannel" class="ctrl-select">
+                    <option value="feishu">飞书机器人 Webhook</option>
+                    <option value="dingtalk">钉钉机器人 Webhook</option>
+                    <option value="wecom">企业微信机器人 Webhook</option>
+                    <option value="serverchan">Server酱</option>
+                    <option value="generic">通用 JSON POST</option>
+                  </select>
+                </label>
+                <label class="llm-field"><span>Webhook URL（只写不读）</span><input id="rdWhUrl" class="ctrl-input" type="password" autocomplete="new-password" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." /></label>
+                <small class="llm-field-hint" id="rdWhHint">生成新指令单时自动推送到你的手机，方便直接打开官方 App 成交。</small>
+              </div>
+              <div style="display:flex;justify-content:space-between;gap:8px;margin-top:8px">
+                <button id="rdWhClearBtn" class="btn btn-ghost" type="button">清除</button>
+                <div style="display:flex;gap:8px">
+                  <button id="rdWhTestBtn" class="btn btn-ghost" type="button">发送测试</button>
+                  <button id="rdWhSaveBtn" class="btn btn-primary" type="button">加密保存</button>
+                </div>
+              </div>
+            </article>
+          </div>
+        </article>
+      </section>
+
       <!-- ==================== 9. 误差追踪（2 周滚动保留与闭环自优化） ==================== -->
       <section class="view-panel" data-view="tracker">
         <article class="card">
@@ -1295,6 +1439,6 @@
       </div>
     </div>
 
-    <script src="/assets/app.js?v=1.14.1"></script>
+    <script src="/assets/app.js?v=1.15.0"></script>
   </body>
 </html>
