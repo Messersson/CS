@@ -261,6 +261,41 @@ body {
   border-bottom: none;
 }
 
+.subtab-search-wrap {
+  position: relative;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 4px;
+}
+
+.subtab-search-input {
+  width: 240px;
+  height: 30px;
+  font-size: 12px;
+}
+
+.catalog-popover.catalog-popover-right {
+  left: auto;
+  right: 0;
+}
+
+@media (max-width: 720px) {
+  .subtab-bar {
+    flex-wrap: wrap;
+  }
+  .subtab-search-wrap {
+    margin-left: 0;
+    width: 100%;
+    padding: 6px 0 8px;
+  }
+  .subtab-search-input {
+    flex: 1 1 auto;
+    width: auto;
+  }
+}
+
 .header-search-wrap {
   display: inline-flex;
   align-items: center;

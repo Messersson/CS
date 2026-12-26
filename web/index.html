@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.36.1" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.36.2-r2" />
   </head>
   <body>
     <!-- SkinPan 风格简洁顶部导航栏（56px） -->
@@ -37,17 +37,6 @@
       </nav>
 
       <div class="cmd-actions">
-        <div class="catalog-search-wrap header-search-wrap">
-          <input id="itemSearch" class="ctrl-input instrument-search" type="search" placeholder="搜索饰品（回车全库）" autocomplete="off" />
-          <button id="catalogSearchBtn" class="btn btn-primary btn-search-sm" type="button" title="搜索全库 45,907 个 CS2 饰品">搜索</button>
-          <div id="catalogPopover" class="catalog-popover" hidden>
-            <div class="catalog-popover-head">
-              <span id="catalogPopoverMeta">全库 45,907 饰品 · 本地真实池 -- 品</span>
-              <button id="catalogPopoverClose" class="btn btn-ghost btn-icon" style="width:24px;height:24px;font-size:11px" type="button">✕</button>
-            </div>
-            <div id="catalogResults" class="catalog-results"></div>
-          </div>
-        </div>
         <div class="header-util-pill">
           <button id="langToggleBtn" class="util-btn" type="button" title="切换饰品中/英文名">中文</button>
           <span class="util-sep"></span>
@@ -86,6 +75,17 @@
           <button type="button" class="subtab-btn is-active" data-ov-switch="market">市场大盘</button>
           <button type="button" class="subtab-btn" data-ov-switch="item">单品分析</button>
           <button type="button" class="subtab-btn" data-ov-switch="compare">比价套利</button>
+          <div class="catalog-search-wrap subtab-search-wrap">
+            <input id="itemSearch" class="ctrl-input subtab-search-input" type="search" placeholder="搜索饰品（回车全库 45,907）" autocomplete="off" />
+            <button id="catalogSearchBtn" class="btn btn-primary btn-search-sm" type="button" title="搜索全库 45,907 个 CS2 饰品">搜索</button>
+            <div id="catalogPopover" class="catalog-popover catalog-popover-right" hidden>
+              <div class="catalog-popover-head">
+                <span id="catalogPopoverMeta">全库 45,907 饰品 · 本地真实池 -- 品</span>
+                <button id="catalogPopoverClose" class="btn btn-ghost btn-icon" style="width:24px;height:24px;font-size:11px" type="button">✕</button>
+              </div>
+              <div id="catalogResults" class="catalog-results"></div>
+            </div>
+          </div>
         </div>
         <!-- 单品分析专属控制条（仅在「单品分析」子页签内显示，不再全局占空间） -->
         <div class="item-analysis-bar" data-ov-tab="item">
@@ -1781,6 +1781,6 @@
     <script src="/assets/js/forecast.js?v=1.36.0"></script>
     <script src="/assets/js/autopilot.js?v=1.36.0"></script>
     <script src="/assets/js/realdesk.js?v=1.36.0"></script>
-    <script src="/assets/app.js?v=1.36.1"></script>
+    <script src="/assets/app.js?v=1.36.2"></script>
   </body>
 </html>
