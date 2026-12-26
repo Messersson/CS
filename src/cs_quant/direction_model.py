@@ -15,9 +15,12 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from math import cos, log, pi, sin, sqrt, tanh
+import os
 from statistics import mean
+import threading
 from typing import Any
 
 from .curve_microstructure import BELLWETHER_ITEMS, get_real_panel_context
@@ -30,6 +33,7 @@ FEATURE_NAMES_DIR: tuple[str, ...] = (
     "dow_sin", "dow_cos",
 )
 
+_DIR_MODEL_LOCK = threading.RLock()
 _DIR_MODEL_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
 
 
@@ -297,25 +301,33 @@ def _fit_panel_classifier(as_of: date, horizon: int) -> dict[str, Any] | None:
     grouped = ctx.get("grouped")
     if not grouped:
         return None
-    cache_key = (as_of.isoformat(), int(horizon), len(grouped))
-    cached = _DIR_MODEL_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
+    as_of_iso = as_of.isoformat()
+    h_int = int(horizon)
+    g_len = len(grouped)
+    cache_key = (as_of_iso, h_int, g_len)
+    with _DIR_MODEL_LOCK:
+        cached = _DIR_MODEL_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        # 冷启动池逐步扩容时复用同日同周期且规模接近的已训练模型，避免每增 20 品就同步阻塞重训
+        for (c_asof, c_h, c_n), c_bundle in _DIR_MODEL_CACHE.items():
+            if c_asof == as_of_iso and c_h == h_int and abs(g_len - c_n) <= max(5, c_n // 10):
+                return c_bundle
 
-    mkt_daily = ctx["mkt_daily"]
-    bell_daily = ctx["bell_daily"]
-    feat_cache_key = (len(grouped), sum(len(v) for v in grouped.values()))
-    pre_entry = _DIR_PANEL_FEATURES_CACHE.get(feat_cache_key)
-    if pre_entry is None:
-        seg_maps = _build_segment_daily(grouped)
-        pre_by_item = {
-            iid: _precompute_item_features(recs, mkt_daily, bell_daily, seg_maps.get(_item_segment(iid), mkt_daily))
-            for iid, recs in sorted(grouped.items())
-        }
-        _DIR_PANEL_FEATURES_CACHE.clear()
-        _DIR_PANEL_FEATURES_CACHE[feat_cache_key] = (pre_by_item, seg_maps)
-    else:
-        pre_by_item, seg_maps = pre_entry
+        mkt_daily = ctx["mkt_daily"]
+        bell_daily = ctx["bell_daily"]
+        feat_cache_key = (g_len, sum(len(v) for v in grouped.values()))
+        pre_entry = _DIR_PANEL_FEATURES_CACHE.get(feat_cache_key)
+        if pre_entry is None:
+            seg_maps = _build_segment_daily(grouped)
+            pre_by_item = {
+                iid: _precompute_item_features(recs, mkt_daily, bell_daily, seg_maps.get(_item_segment(iid), mkt_daily))
+                for iid, recs in sorted(grouped.items())
+            }
+            _DIR_PANEL_FEATURES_CACHE.clear()
+            _DIR_PANEL_FEATURES_CACHE[feat_cache_key] = (pre_by_item, seg_maps)
+        else:
+            pre_by_item, seg_maps = pre_entry
 
     dated: list[tuple[date, date, list[float], int]] = []
     for rows_i in pre_by_item.values():
@@ -422,6 +434,7 @@ def _fit_panel_classifier(as_of: date, horizon: int) -> dict[str, Any] | None:
                 if start_date_idx is not None:
                     block = max(2, int(round(n_dates * 0.09)))
                     cut = start_date_idx
+                    fold_specs: list[tuple[list[tuple[date, date, list[float], int]], list[tuple[date, date, list[float], int]]]] = []
                     while cut < n_dates:
                         block_end = min(n_dates, cut + block)
                         block_start = unique_end_dates[cut]
@@ -437,17 +450,29 @@ def _fit_panel_classifier(as_of: date, horizon: int) -> dict[str, Any] | None:
                                 and row[0] >= last_train_end
                             ]
                             if len(fold_eval) >= 30:
-                                try:
-                                    art = _fit3(fold_train)
-                                    probs = _raw_prob(art, fold_eval)
-                                    oof_rows.extend(
-                                        (row[0], row[1], float(p), row[3])
-                                        for row, p in zip(fold_eval, probs)
-                                    )
-                                    oof_folds += 1
-                                except Exception:
-                                    pass
+                                fold_specs.append((fold_train, fold_eval))
                         cut = block_end
+
+                    def _run_oof_fold(
+                        spec: tuple[list[tuple[date, date, list[float], int]], list[tuple[date, date, list[float], int]]]
+                    ) -> list[tuple[date, date, float, int]]:
+                        ftr, fev = spec
+                        try:
+                            art = _fit3(ftr)
+                            probs = _raw_prob(art, fev)
+                            return [
+                                (row[0], row[1], float(p), row[3])
+                                for row, p in zip(fev, probs)
+                            ]
+                        except Exception:
+                            return []
+
+                    if fold_specs:
+                        with ThreadPoolExecutor(max_workers=min(4, len(fold_specs)), thread_name_prefix="dir-oof") as pool:
+                            for f_res in pool.map(_run_oof_fold, fold_specs):
+                                if f_res:
+                                    oof_rows.extend(f_res)
+                                    oof_folds += 1
 
         cal_rows: list[tuple[date, date, list[float], int]] = []
         purge_boundary: date | None = None
@@ -541,9 +566,10 @@ def _fit_panel_classifier(as_of: date, horizon: int) -> dict[str, Any] | None:
             "calibrator": calibrator,
             "as_of": as_of.isoformat(),
         }
-        if len(_DIR_MODEL_CACHE) > 24:
-            _DIR_MODEL_CACHE.clear()
-        _DIR_MODEL_CACHE[cache_key] = bundle
+        with _DIR_MODEL_LOCK:
+            if len(_DIR_MODEL_CACHE) > 24:
+                _DIR_MODEL_CACHE.clear()
+            _DIR_MODEL_CACHE[cache_key] = bundle
         return bundle
     except ImportError:
         return None

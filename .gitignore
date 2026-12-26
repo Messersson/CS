@@ -24,6 +24,7 @@ data/steamdt_*.html
 data/sim_*.csv
 data/steamdt_kline/
 data/steamdt_hourly/
+data/.hourly_micro_index.json
 data/steamdt_real_prices.csv
 data/paired_14d_dataset.json
 data/real_market_14d.jsonl

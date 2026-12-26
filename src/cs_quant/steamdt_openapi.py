@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
+import http.client
 import json
 import os
 import re
+import threading
 from datetime import datetime, timedelta, timezone
 from http.client import IncompleteRead
 from math import log, pi, sqrt
@@ -11,7 +14,141 @@ from pathlib import Path
 import time
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
+
+_DEFAULT_URLOPEN = urlopen
+
+#: 线程本地持久 HTTPS/HTTP Keep-Alive 连接池，消除每次请求 150~400ms 的重复 TLS 握手。
+_CONN_LOCAL = threading.local()
+
+#: 进程级温和令牌桶限速器（默认 1.8 req/s ≈ 108/min，严守官方 120 req/min 限制；
+#: 遇到 429 / 4005 时全局退避，绝不轮换密钥绕过限频）。
+_PACE_LOCK = threading.Lock()
+_NEXT_KLINE_ALLOWED = 0.0
+_BACKOFF_UNTIL = 0.0
+
+
+def _kline_min_interval() -> float:
+    raw = os.environ.get("STEAMDT_KLINE_RPS", "1.8")
+    try:
+        rps = float(raw)
+    except ValueError:
+        rps = 1.8
+    rps = max(0.2, min(rps, 2.0))
+    return 1.0 / rps
+
+
+def _pace_request(path: str) -> None:
+    global _NEXT_KLINE_ALLOWED
+    is_kline = "/kline" in path
+    if not is_kline:
+        with _PACE_LOCK:
+            wait_b = _BACKOFF_UNTIL - time.monotonic()
+        if wait_b > 0:
+            time.sleep(min(wait_b, 8.0))
+        return
+    interval = _kline_min_interval()
+    with _PACE_LOCK:
+        now = time.monotonic()
+        slot = max(now, _NEXT_KLINE_ALLOWED, _BACKOFF_UNTIL)
+        _NEXT_KLINE_ALLOWED = slot + interval
+        wait = slot - now
+    if wait > 0:
+        time.sleep(wait)
+
+
+def _record_rate_limit_backoff(seconds: float) -> None:
+    global _BACKOFF_UNTIL
+    with _PACE_LOCK:
+        target = time.monotonic() + max(0.5, min(seconds, 15.0))
+        if target > _BACKOFF_UNTIL:
+            _BACKOFF_UNTIL = target
+
+
+def _close_thread_conn() -> None:
+    conn = getattr(_CONN_LOCAL, "conn", None)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    _CONN_LOCAL.conn = None
+    _CONN_LOCAL.origin = None
+
+
+def _get_thread_conn(base_url: str, timeout: float = 20.0) -> tuple[http.client.HTTPConnection, str]:
+    parsed = urlparse(base_url)
+    scheme = (parsed.scheme or "https").lower()
+    host = parsed.hostname or "open.steamdt.com"
+    port = parsed.port or (443 if scheme == "https" else 80)
+    origin = (scheme, host, port)
+    conn = getattr(_CONN_LOCAL, "conn", None)
+    if conn is None or getattr(_CONN_LOCAL, "origin", None) != origin:
+        _close_thread_conn()
+        if scheme == "https":
+            conn = http.client.HTTPSConnection(host, port=port, timeout=timeout)
+        else:
+            conn = http.client.HTTPConnection(host, port=port, timeout=timeout)
+        _CONN_LOCAL.conn = conn
+        _CONN_LOCAL.origin = origin
+    base_path = (parsed.path or "").rstrip("/")
+    return conn, base_path
+
+
+def _decode_http_body(raw: bytes, encoding: str) -> str:
+    if raw and "gzip" in (encoding or "").lower():
+        try:
+            raw = gzip.decompress(raw)
+        except OSError:
+            pass
+    return raw.decode("utf-8", errors="replace")
+
+
+def _http_fetch(
+    base_url: str,
+    path: str,
+    *,
+    method: str,
+    body: bytes | None,
+    headers: dict[str, str],
+    timeout: float = 20.0,
+) -> tuple[int, str, str | None]:
+    """返回 `(status_code, body_text, retry_after)`。单测 patch 了 `urlopen` 时自动兼容。"""
+    if urlopen is not _DEFAULT_URLOPEN:
+        request = Request(
+            f"{base_url}{path}",
+            data=body,
+            method=method,
+            headers={**headers, "Connection": "close"},
+        )
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                return 200, response.read().decode("utf-8", errors="replace"), None
+        except HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:400]
+            ra = exc.headers.get("Retry-After") if getattr(exc, "headers", None) else None
+            return int(exc.code), detail, ra
+
+    req_headers = {
+        **headers,
+        "Connection": "keep-alive",
+        "Accept-Encoding": "gzip",
+    }
+    conn, base_path = _get_thread_conn(base_url, timeout=timeout)
+    full_path = f"{base_path}{path}" if base_path else path
+    try:
+        conn.request(method, full_path, body=body, headers=req_headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        status = int(resp.status)
+        encoding = resp.getheader("Content-Encoding") or ""
+        retry_after = resp.getheader("Retry-After")
+        return status, _decode_http_body(raw, encoding), retry_after
+    except (http.client.HTTPException, OSError, TimeoutError):
+        # 连接被服务端关闭时立即重连一次
+        _close_thread_conn()
+        raise
 
 from .config import DATA_DIR
 from .data import MarketRecord, split_item_id
@@ -83,6 +220,7 @@ def _request_json(path: str, *, method: str = "GET", payload: dict[str, Any] | N
 
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     last_exc: Exception | None = None
+    base_url = _openapi_base_url()
 
     # 仅在主密钥鉴权失效（HTTP 401/403）时自动切换至备用密钥；不对 429 限流进行轮询绕过
     for key_idx, (_slot, api_key) in enumerate(keys):
@@ -97,35 +235,47 @@ def _request_json(path: str, *, method: str = "GET", payload: dict[str, Any] | N
         auth_failed = False
         text = ""
         for attempt in range(3):
-            request = Request(
-                f"{_openapi_base_url()}{path}",
-                data=body,
-                method=method,
-                headers={**headers, "Connection": "close"},
-            )
+            if urlopen is _DEFAULT_URLOPEN:
+                _pace_request(path)
             try:
-                with urlopen(request, timeout=25) as response:
-                    text = response.read().decode("utf-8", errors="replace")
-                last_exc = None
-                break
-            except HTTPError as exc:
-                detail = exc.read().decode("utf-8", errors="replace")[:400]
-                last_exc = SteamDTOpenAPIError(f"SteamDT OpenAPI HTTP {exc.code}: {detail}")
-                if exc.code in {401, 403}:
+                status, body_text, retry_after = _http_fetch(
+                    base_url,
+                    path,
+                    method=method,
+                    body=body,
+                    headers=headers,
+                    timeout=20.0,
+                )
+                if 200 <= status < 300:
+                    text = body_text
+                    last_exc = None
+                    break
+                detail = body_text[:400]
+                last_exc = SteamDTOpenAPIError(f"SteamDT OpenAPI HTTP {status}: {detail}")
+                if status in {401, 403}:
                     auth_failed = True
                     break
-                if exc.code == 404:
-                    raise last_exc from exc
-            except (URLError, IncompleteRead, TimeoutError, OSError) as exc:
+                if status == 404:
+                    raise last_exc
+                if status == 429:
+                    try:
+                        ra_sec = float(retry_after) if retry_after else (1.5 * (attempt + 1))
+                    except ValueError:
+                        ra_sec = 1.5 * (attempt + 1)
+                    _record_rate_limit_backoff(ra_sec)
+            except (URLError, IncompleteRead, TimeoutError, OSError, http.client.HTTPException) as exc:
                 last_exc = SteamDTOpenAPIError(f"SteamDT OpenAPI request failed: {exc}")
             if attempt < 2:
-                time.sleep(0.5 * (attempt + 1))
+                time.sleep(0.35 * (attempt + 1))
 
         if last_exc is None:
             try:
-                return _extract_data(json.loads(text))
+                parsed_json = json.loads(text)
             except json.JSONDecodeError as exc:
                 raise SteamDTOpenAPIError("SteamDT OpenAPI returned invalid JSON") from exc
+            if isinstance(parsed_json, dict) and str(parsed_json.get("errorCode") or "") in {"4005", "4001"}:
+                _record_rate_limit_backoff(2.5)
+            return _extract_data(parsed_json)
 
         if auth_failed and key_idx + 1 < len(keys):
             continue
@@ -154,10 +304,12 @@ def _read_cache(path: Path, key: str) -> list[dict[str, Any]]:
 
 def _write_cache(path: Path, key: str, rows: list[dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({"fetched_at": _now_iso(), key: rows}, ensure_ascii=False, indent=2),
+    tmp = path.with_name(f".{path.name}.{threading.get_ident()}.tmp")
+    tmp.write_text(
+        json.dumps({"fetched_at": _now_iso(), key: rows}, ensure_ascii=False, separators=(",", ":")),
         encoding="utf-8",
     )
+    os.replace(tmp, path)
 
 
 def _normalize_platforms(value: Any) -> list[dict[str, str]]:
@@ -241,16 +393,62 @@ def _normalize_base_items(rows: Any) -> list[dict[str, Any]]:
     return sorted(items, key=lambda item: str(item["item_id"]))
 
 
+_BASE_ITEMS_LOCK = threading.RLock()
+_BASE_ITEMS_MEM: dict[str, tuple[int, int, list[dict[str, Any]], dict[str, str]]] = {}
+
+
+def get_base_item_rarity(
+    market_hash_name: str,
+    *,
+    cache_path: Path = BASE_INFO_CACHE_FILE,
+) -> str:
+    """O(1) 内存字典查询饰品稀有度，避免反复解析 41MB JSON 并线性扫描 4.5 万条目录。"""
+    key = str(cache_path.resolve())
+    try:
+        st = cache_path.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        sig = (0, 0)
+    with _BASE_ITEMS_LOCK:
+        hit = _BASE_ITEMS_MEM.get(key)
+        if hit is not None and (hit[0], hit[1]) == sig:
+            return hit[3].get(market_hash_name, "Unknown")
+    items = load_base_items(refresh=False, cache_path=cache_path)
+    try:
+        st = cache_path.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        sig = (0, 0)
+    rarity_map = {str(it.get("item_id")): str(it.get("rarity") or "Unknown") for it in items if it.get("item_id")}
+    with _BASE_ITEMS_LOCK:
+        _BASE_ITEMS_MEM[key] = (sig[0], sig[1], items, rarity_map)
+    return rarity_map.get(market_hash_name, "Unknown")
+
+
 def load_base_items(
     *,
     refresh: bool = False,
     allow_cache_fallback: bool = True,
     cache_path: Path = BASE_INFO_CACHE_FILE,
 ) -> list[dict[str, Any]]:
-    if not refresh and _cache_is_fresh(cache_path, BASE_INFO_CACHE_TTL_SECONDS):
-        cached = _read_cache(cache_path, "items")
-        if cached:
-            return cached
+    key = str(cache_path.resolve())
+    if not refresh and cache_path.exists():
+        try:
+            st = cache_path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            sig = (0, 0)
+        with _BASE_ITEMS_LOCK:
+            hit = _BASE_ITEMS_MEM.get(key)
+            if hit is not None and (hit[0], hit[1]) == sig and _cache_is_fresh(cache_path, BASE_INFO_CACHE_TTL_SECONDS):
+                return hit[2]
+        if _cache_is_fresh(cache_path, BASE_INFO_CACHE_TTL_SECONDS):
+            cached = _read_cache(cache_path, "items")
+            if cached:
+                rarity_map = {str(it.get("item_id")): str(it.get("rarity") or "Unknown") for it in cached if it.get("item_id")}
+                with _BASE_ITEMS_LOCK:
+                    _BASE_ITEMS_MEM[key] = (sig[0], sig[1], cached, rarity_map)
+                return cached
 
     if not openapi_configured():
         cached = _read_cache(cache_path, "items") if allow_cache_fallback else []
@@ -261,6 +459,14 @@ def load_base_items(
     try:
         items = _normalize_base_items(_request_json("/open/cs2/v1/base"))
         _write_cache(cache_path, "items", items)
+        try:
+            st = cache_path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            sig = (0, 0)
+        rarity_map = {str(it.get("item_id")): str(it.get("rarity") or "Unknown") for it in items if it.get("item_id")}
+        with _BASE_ITEMS_LOCK:
+            _BASE_ITEMS_MEM[key] = (sig[0], sig[1], items, rarity_map)
         return items
     except SteamDTOpenAPIError:
         if allow_cache_fallback:
@@ -647,17 +853,34 @@ def load_market_records_for_item(
     *,
     rarity: str = "Unknown",
     refresh: bool = False,
+    allow_stale_hourly: bool = False,
 ) -> list[MarketRecord]:
-    daily_rows = load_item_kline(market_hash_name, kline_type=2, refresh=refresh)
-    hourly_micro: dict[str, dict[str, float | int]] = {}
-    try:
-        hourly_bars = load_item_hourly_kline(
-            market_hash_name, refresh=refresh, allow_cache_fallback=True
-        )
-        if hourly_bars:
-            hourly_micro = aggregate_hourly_microstructure(hourly_bars)
-    except SteamDTOpenAPIError:
-        pass
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _get_daily() -> list[dict[str, Any]]:
+        return load_item_kline(market_hash_name, kline_type=2, refresh=refresh)
+
+    def _get_hourly() -> dict[str, dict[str, float | int]]:
+        try:
+            # 交互分析时若小时线缓存 6 小时内已有，直接复用避免无谓慢速网络请求
+            h_refresh = refresh and not allow_stale_hourly
+            h_path = _hourly_cache_path(market_hash_name, "ALL")
+            if allow_stale_hourly and _cache_is_fresh(h_path, 6 * 3600):
+                bars = _read_cache(h_path, "bars")
+                return aggregate_hourly_microstructure(bars) if bars else {}
+            hourly_bars = load_item_hourly_kline(
+                market_hash_name, refresh=h_refresh, allow_cache_fallback=True
+            )
+            return aggregate_hourly_microstructure(hourly_bars) if hourly_bars else {}
+        except SteamDTOpenAPIError:
+            return {}
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_daily = pool.submit(_get_daily)
+        f_hourly = pool.submit(_get_hourly)
+        daily_rows = f_daily.result()
+        hourly_micro = f_hourly.result()
+
     return records_from_kline(
         market_hash_name,
         daily_rows,

@@ -12,8 +12,10 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timezone
 from typing import Any
 
@@ -745,6 +747,35 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+#: 冷启动优先同步的高流动性锚点标的（确保新部署服务器前 10 秒内即可在总览/排行看到核心真实标的数据）
+PRIORITY_SYNC_ITEMS: tuple[str, ...] = (
+    "AK-47 | Redline (Field-Tested)",
+    "AK-47 | Asiimov (Battle-Scarred)",
+    "AK-47 | Asiimov (Field-Tested)",
+    "AWP | Asiimov (Field-Tested)",
+    "AWP | Asiimov (Battle-Scarred)",
+    "M4A1-S | Printstream (Field-Tested)",
+    "M4A4 | The Emperor (Field-Tested)",
+    "USP-S | Printstream (Field-Tested)",
+    "Glock-18 | Vogue (Field-Tested)",
+    "Desert Eagle | Printstream (Field-Tested)",
+    "Dreams & Nightmares Case",
+    "Kilowatt Case",
+    "Revolution Case",
+    "Recoil Case",
+    "Fracture Case",
+    "★ Karambit | Doppler (Factory New)",
+    "★ Butterfly Knife | Fade (Factory New)",
+    "★ Sport Gloves | Vice (Field-Tested)",
+    "★ Specialist Gloves | Marble Fade (Field-Tested)",
+    "AK-47 | Inheritance (Field-Tested)",
+    "AK-47 | Slate (Field-Tested)",
+    "AWP | Atheris (Field-Tested)",
+    "M4A1-S | Black Lotus (Field-Tested)",
+    "M4A4 | Temukau (Field-Tested)",
+)
+
+
 def _target_items() -> list[str]:
     seen: set[str] = set()
     if SNAPSHOT_FILE.exists():
@@ -765,7 +796,17 @@ def _target_items() -> list[str]:
             pass
     for iid in CORE_LIQUID_ITEMS:
         seen.add(iid)
-    return sorted(seen)
+    ordered_rest = sorted(seen)
+    priority = [iid for iid in PRIORITY_SYNC_ITEMS if iid in seen]
+    prio_set = set(priority)
+    return priority + [iid for iid in ordered_rest if iid not in prio_set]
+
+
+def _sync_workers(default: int = 4) -> int:
+    try:
+        return max(1, min(int(os.environ.get("AUTO_SYNC_WORKERS", str(default))), 8))
+    except ValueError:
+        return default
 
 
 _LOCK = threading.Lock()
@@ -827,65 +868,104 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
             _STATE["total"] = len(targets)
             _STATE["pool_count"] = len(existing_grouped)
 
-        # 2) 快通道：优先同步缺失或未更新至今日的 365 日真实日线 OHLC
+        # 2) 快通道：多线程并发 + 持久 Keep-Alive + 温和令牌桶同步缺失或未更新至今日的 365 日真实日线 OHLC
+        sync_started = time.monotonic()
         updated_daily = 0
         failed_daily = 0
-        for idx, item in enumerate(targets, start=1):
-            if _STOP_EVENT.is_set():
-                return
-            with _LOCK:
-                _STATE["done"] = idx
-                _STATE["current_item"] = item
+        done_count = 0
+        need_daily: list[str] = []
+        for item in targets:
             recs = existing_grouped.get(item)
             if recs and len(recs) >= 300 and recs[-1].date.isoformat() >= today_iso:
+                done_count += 1
                 continue
+            need_daily.append(item)
+
+        with _LOCK:
+            _STATE["done"] = done_count
+            _STATE["workers"] = _sync_workers(4)
+
+        def _fetch_daily_one(item: str) -> tuple[str, bool, bool, str | None]:
+            if _STOP_EVENT.is_set():
+                return item, False, False, None
+            is_new = item not in existing_grouped
             try:
-                is_new = item not in existing_grouped
                 rows = load_item_kline(item, kline_type=2, refresh=False)
-                if rows:
-                    updated_daily += 1
-                    if is_new:
-                        with _LOCK:
-                            _STATE["pool_count"] = int(_STATE.get("pool_count") or 0) + 1
-                    # 冷启动期每 20 个新标的就刷新面板缓存，让前端尽快看到真实池与信号；稳态每 50 个刷新
-                    flush_step = 20 if len(existing_grouped) < 50 else 50
-                    if updated_daily % flush_step == 0:
-                        invalidate_panel_cache()
+                return item, bool(rows), is_new, None
             except Exception as exc:
-                failed_daily += 1
-                with _LOCK:
-                    _STATE["failed"] = failed_daily
-                    _STATE["last_error"] = f"{item}: {str(exc)[:120]}"
-            time.sleep(0.25)
+                return item, False, is_new, str(exc)[:120]
+
+        if need_daily and not _STOP_EVENT.is_set():
+            daily_workers = _sync_workers(4)
+            is_cold = len(existing_grouped) < 80
+            flush_step = 20 if is_cold else 100
+            with ThreadPoolExecutor(max_workers=daily_workers, thread_name_prefix="sync-daily") as pool:
+                futures = [pool.submit(_fetch_daily_one, item) for item in need_daily]
+                for fut in as_completed(futures):
+                    if _STOP_EVENT.is_set():
+                        pool.shutdown(wait=False, cancel_futures=True)
+                        return
+                    item, ok, is_new, err = fut.result()
+                    done_count += 1
+                    should_flush = False
+                    with _LOCK:
+                        _STATE["done"] = done_count
+                        _STATE["current_item"] = item
+                        if ok:
+                            updated_daily += 1
+                            if is_new:
+                                _STATE["pool_count"] = int(_STATE.get("pool_count") or 0) + 1
+                            if updated_daily % flush_step == 0:
+                                should_flush = True
+                        elif err is not None:
+                            failed_daily += 1
+                            _STATE["failed"] = failed_daily
+                            _STATE["last_error"] = f"{item}: {err}"
+                        elapsed = max(0.1, time.monotonic() - sync_started)
+                        _STATE["sync_elapsed_sec"] = round(elapsed, 1)
+                        _STATE["sync_rps"] = round((updated_daily + failed_daily) / elapsed, 2)
+                    if should_flush:
+                        invalidate_panel_cache()
 
         invalidate_panel_cache()
         if updated_daily > 0:
             export_real_dataset_csv()
 
-        # 3) 补全通道：温和补齐缺失 1 小时线微观结构（每次最多 25 个，避免长期占线）
+        # 3) 补全通道：并发补齐缺失 1 小时线微观结构（每轮最多 100 个，保持 3 线程 Keep-Alive 温和拉齐）
         hourly_done = 0
         if include_hourly and not _STOP_EVENT.is_set():
             with _LOCK:
                 _STATE["phase"] = "hourly"
             _, summaries = load_real_kline_dataset()
-            missing_hourly = [s.item_id for s in summaries if not s.has_hourly_micro][:50]
-            for item in missing_hourly:
+            missing_hourly = [s.item_id for s in summaries if not s.has_hourly_micro][:100]
+
+            def _fetch_hourly_one(item: str) -> tuple[str, bool]:
                 if _STOP_EVENT.is_set():
-                    return
-                with _LOCK:
-                    _STATE["current_item"] = item
+                    return item, False
                 try:
                     bars = load_item_hourly_kline(item, refresh=False)
-                    if bars:
-                        hourly_done += 1
+                    return item, bool(bars)
                 except Exception:
-                    pass
-                time.sleep(0.35)
+                    return item, False
+
+            if missing_hourly:
+                hourly_workers = min(3, _sync_workers(4))
+                with ThreadPoolExecutor(max_workers=hourly_workers, thread_name_prefix="sync-hourly") as pool:
+                    futures = [pool.submit(_fetch_hourly_one, item) for item in missing_hourly]
+                    for fut in as_completed(futures):
+                        if _STOP_EVENT.is_set():
+                            pool.shutdown(wait=False, cancel_futures=True)
+                            return
+                        item, ok = fut.result()
+                        if ok:
+                            hourly_done += 1
+                        with _LOCK:
+                            _STATE["current_item"] = item
             if hourly_done > 0:
                 invalidate_panel_cache()
                 export_real_dataset_csv()
 
-        # 3b) 每 30 分钟：强制刷新在仓饰品的最新盘中真实价格，并自动重估 AI 托管与模拟实盘账户（满 T+7 自动执行止盈止损）
+        # 3b) 每 30 分钟：强制并发刷新在仓饰品的最新盘中真实价格，并自动重估 AI 托管与模拟实盘账户（满 T+7 自动执行止盈止损）
         last_mtm_at: str | None = None
         if not _STOP_EVENT.is_set():
             try:
@@ -905,15 +985,21 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
                     pass
 
                 refreshed_held = 0
-                for h_item in sorted(held_items):
-                    if _STOP_EVENT.is_set():
-                        return
-                    try:
-                        load_item_kline(h_item, kline_type=2, refresh=True)
-                        refreshed_held += 1
-                    except Exception:
-                        pass
-                    time.sleep(0.25)
+                sorted_held = sorted(held_items)
+                if sorted_held:
+                    def _refresh_held_one(h_item: str) -> bool:
+                        if _STOP_EVENT.is_set():
+                            return False
+                        try:
+                            load_item_kline(h_item, kline_type=2, refresh=True)
+                            return True
+                        except Exception:
+                            return False
+
+                    with ThreadPoolExecutor(max_workers=min(4, _sync_workers(4)), thread_name_prefix="sync-held") as pool:
+                        for ok in pool.map(_refresh_held_one, sorted_held):
+                            if ok:
+                                refreshed_held += 1
                 if refreshed_held > 0:
                     invalidate_panel_cache()
 

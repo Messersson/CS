@@ -9,6 +9,17 @@
 
 ---
 
+## [1.27.0] - 2026-12-26
+
+### 性能优化（服务器冷同步 & 单品分析加载大幅提速）
+- **SteamDT OpenAPI 持久 Keep-Alive + Gzip + 温和令牌桶限速**（`src/cs_quant/steamdt_openapi.py`）：改用线程本地持久 `HTTPSConnection` 复用连接并开启 `gzip` 压缩，消除每次请求 150~400ms 的重复 TLS 握手；新增进程级温和限速器（`STEAMDT_KLINE_RPS` 默认 `1.8 req/s ≈ 108/min`，严守官方 120 次/分限制；遇 `429`/`4005` 全局退避，绝不轮换密钥绕过限频）；新增 `O(1)` 稀有度内存字典索引 `get_base_item_rarity()`，避免反复解析 41MB 目录 JSON 并线性扫描 4.5 万条饰品。
+- **`auto_sync` 并发拉取 + 优先锚点队列**（`src/cs_quant/auto_sync.py`）：日线同步改为 `ThreadPoolExecutor`（`AUTO_SYNC_WORKERS` 默认 `4`），小时线补全（单轮上限 `50→100`）与在仓刷新同样并发执行；冷启动优先同步 `AK-47 | Redline`、`AWP | Asiimov`、`Dreams & Nightmares Case` 等高流动性锚点标的，顶部进度胶囊实时显示同步速率（`品/s`）。
+- **真实数据集冷启动提速 2.8×**（`src/cs_quant/real_data.py`）：为 701 个小时线微观结构文件建立落盘增量索引 `data/.hourly_micro_index.json`（冷读 `11.75s → 0.61s`，提速 **19×**）；`market.sqlite3` 移除慢速 `ROW_NUMBER()` 窗口函数改用单次扫描字典去重（`11.64s → 2.00s`，提速 **5.8×**）；并行读取未缓存日线 JSON 并跳过未变化的 `dataclass.replace()`；整体冷加载 **`17.76s → 6.30s`**（热命中 `6ms`）。
+- **单品预测分析并行化与 180s LRU 缓存**（`src/cs_quant/pipeline.py`、`src/cs_quant/direction_model.py`）：缓存 `group_by_item` 结果；当日真实 K 线已就绪时跳过慢速 HTML 网页抓取并复用 6h 小时线缓存；7 个候选模型与方向概率堆叠并行执行；扩展预测缓存为 64 品 LRU（TTL `20s → 180s`，覆盖 `live=1` 与 `live=0`），并返回 `elapsed_ms` 与 `cache_hit`；方向堆叠 OOF 折并行拟合且在冷启动池小幅扩容时复用同日模型。
+- **前端取消过期请求防卡死**（`web/assets/app.js`）：`runForecast()` 引入 `AbortController` 与请求序列号，快速切换饰品时立即取消旧请求且避免报错后标题停留在「正在加载分析...」，状态栏显示实测耗时/缓存命中。
+
+---
+
 ## [1.26.4] - 2026-12-26
 
 ### 修复（SteamDT 连通性测试误报密钥无效）

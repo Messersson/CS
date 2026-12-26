@@ -35,6 +35,8 @@ const state = {
   paperCache: null,
   paperQuotes: [],
   paperQuoteDate: "",
+  forecastSeq: 0,
+  forecastAbort: null,
 };
 
 function itemName(itemId) {
@@ -1249,18 +1251,35 @@ async function runForecast() {
   const platform = byId("platformSelect")?.value || "buff";
   const live = byId("liveToggle")?.checked ? "1" : "0";
   const models = [...state.selectedModelIds].join(",") || DEFAULT_MODEL_IDS.join(",");
+  if (state.forecastAbort) {
+    try { state.forecastAbort.abort(); } catch {}
+  }
+  const seq = ++state.forecastSeq;
+  const controller = new AbortController();
+  state.forecastAbort = controller;
   setStatus("分析中...");
-  byId("runForecastBtn").disabled = true;
+  const btn = byId("runForecastBtn");
+  if (btn) btn.disabled = true;
+  const t0 = performance.now();
   try {
     const params = new URLSearchParams({ item, horizon, platform, live, models });
-    const payload = await fetchJson(`/api/forecast?${params.toString()}`);
+    const resp = await fetch(`/api/forecast?${params.toString()}`, { signal: controller.signal });
+    const payload = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(payload?.error || `HTTP ${resp.status}`);
+    if (seq !== state.forecastSeq) return;
     renderForecast(payload);
-    setStatus("已更新");
+    const ms = Math.round(payload?.elapsed_ms ?? (performance.now() - t0));
+    setStatus(payload?.cache_hit ? `已缓存 · ${ms}ms` : `已更新 · ${(ms / 1000).toFixed(1)}s`);
   } catch (err) {
+    if (err?.name === "AbortError" || seq !== state.forecastSeq) return;
     setStatus("失败");
+    const chartTitle = byId("chartTitle");
+    if (chartTitle && String(chartTitle.textContent || "").includes("正在加载分析")) {
+      chartTitle.textContent = `${itemName(item)} · 加载失败`;
+    }
     renderBanner("warningBox", "加载失败", err.message || String(err));
   } finally {
-    byId("runForecastBtn").disabled = false;
+    if (seq === state.forecastSeq && btn) btn.disabled = false;
   }
 }
 
@@ -3571,14 +3590,15 @@ async function refreshRealPoolBadge() {
     const nextMin = Math.max(0, Math.round(Number(sync.next_sync_in_sec || 0) / 60));
     if (pill) {
       if (sync.running) {
+        const rpsTxt = Number(sync.sync_rps || 0) > 0 ? ` · ${Number(sync.sync_rps).toFixed(1)}品/s` : "";
         const label = sync.phase === "hourly"
           ? `自动补全小时线 · ${cnt}品`
           : sync.phase === "optimizing"
             ? `自动闭环验证优化 · ${cnt}品`
-            : `自动同步 ${sync.done || 0}/${sync.total || 0} · ${cnt}品`;
+            : `自动同步 ${sync.done || 0}/${sync.total || 0} · ${cnt}品${rpsTxt}`;
         pill.textContent = label;
         pill.className = "pill pill-warn";
-        pill.title = `正在后台自动从 SteamDT 拉取真实日线/小时线并自动重估账户：${sync.current_item || ""}`;
+        pill.title = `正在后台并发从 SteamDT 拉取真实日线/小时线并自动重估账户：${sync.current_item || ""}`;
       } else {
         pill.textContent = `真实池 ${cnt} 品 ✓`;
         pill.className = "pill pill-live";

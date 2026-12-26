@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from math import log, sqrt
 from pathlib import Path
 from statistics import pstdev
-from time import monotonic
+import threading
+from time import monotonic, perf_counter
+from typing import Any
 
 from .auto_optimizer import get_bucket_calibration
 from .backtest import (
@@ -32,6 +35,7 @@ from .risk import full_risk_report
 from .steamdt import SteamDTItemSnapshot, fetch_snapshot, snapshot_to_json
 from .steamdt_openapi import (
     SteamDTOpenAPIError,
+    get_base_item_rarity,
     load_base_items,
     load_market_records_for_item,
     openapi_configured,
@@ -39,9 +43,14 @@ from .steamdt_openapi import (
 from .trade_plan import build_trade_plan
 
 
+_CACHE_LOCK = threading.RLock()
 _DATA_CACHE: dict[tuple[str, int], list[MarketRecord]] = {}
-_FORECAST_CACHE: dict[tuple[str, int, str, int, tuple[str, ...], bool], tuple[float, dict[str, object]]] = {}
-_FORECAST_CACHE_TTL_SECONDS = 20.0
+_GROUPED_DATA_CACHE: dict[tuple[str, int], dict[str, list[MarketRecord]]] = {}
+_SNAPSHOT_CACHE: dict[str, tuple[float, SteamDTItemSnapshot | None, str]] = {}
+_SNAPSHOT_CACHE_TTL_SECONDS = 180.0
+_FORECAST_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, object]]] = {}
+_FORECAST_CACHE_TTL_SECONDS = 180.0
+_FORECAST_CACHE_MAX_ITEMS = 64
 
 
 def _phase_model():
@@ -59,33 +68,59 @@ def _data_file_key(data_file: Path | str) -> tuple[str, int]:
 
 def _load_market_data_cached(data_file: Path | str) -> list[MarketRecord]:
     key = _data_file_key(data_file)
-    cached = _DATA_CACHE.get(key)
-    if cached is not None:
-        return cached
+    with _CACHE_LOCK:
+        cached = _DATA_CACHE.get(key)
+        if cached is not None:
+            return cached
     path, _ = key
     records = load_market_data(path)
-    _DATA_CACHE.clear()
-    _DATA_CACHE[key] = records
+    grouped = group_by_item(records)
+    with _CACHE_LOCK:
+        _DATA_CACHE.clear()
+        _GROUPED_DATA_CACHE.clear()
+        _DATA_CACHE[key] = records
+        _GROUPED_DATA_CACHE[key] = grouped
     return records
 
 
-def _snapshot_for_item(item_id: str, use_live: bool) -> tuple[SteamDTItemSnapshot | None, str]:
+def _load_grouped_data_cached(data_file: Path | str) -> dict[str, list[MarketRecord]]:
+    key = _data_file_key(data_file)
+    with _CACHE_LOCK:
+        cached = _GROUPED_DATA_CACHE.get(key)
+        if cached is not None:
+            return cached
+    _load_market_data_cached(data_file)
+    with _CACHE_LOCK:
+        return _GROUPED_DATA_CACHE.get(key, {})
+
+
+def _snapshot_for_item(item_id: str, use_live: bool, *, skip_network: bool = False) -> tuple[SteamDTItemSnapshot | None, str]:
     if not use_live:
         return None, "local"
+    now = monotonic()
+    with _CACHE_LOCK:
+        hit = _SNAPSHOT_CACHE.get(item_id)
+        if hit is not None and (now - hit[0]) <= _SNAPSHOT_CACHE_TTL_SECONDS:
+            return hit[1], hit[2]
+    if skip_network:
+        return None, "steamdt_openapi"
     try:
-        return fetch_snapshot(item_id), "steamdt"
+        snap = fetch_snapshot(item_id)
+        res = (snap, "steamdt")
     except Exception:
-        return None, "local_fallback"
+        res = (None, "local_fallback")
+    with _CACHE_LOCK:
+        if len(_SNAPSHOT_CACHE) >= 256:
+            _SNAPSHOT_CACHE.clear()
+        _SNAPSHOT_CACHE[item_id] = (monotonic(), res[0], res[1])
+    return res
 
 
 def _steamdt_rarity_for_item(item_id: str) -> str:
     try:
-        for item in load_base_items():
-            if item.get("item_id") == item_id:
-                return str(item.get("rarity") or "Unknown")
+        return get_base_item_rarity(item_id)
     except SteamDTOpenAPIError:
-        pass
-    return "Unknown"
+        return "Unknown"
 
 
 def _records_for_item(
@@ -98,12 +133,26 @@ def _records_for_item(
     if not refresh_live and allow_local_fallback and item_id in grouped:
         return grouped[item_id], "local"
 
+    # 优先零网络开销命中本地真实池（当今日/近期缓存已就绪时，避免每次点击重新拉网络）
+    if refresh_live:
+        try:
+            from .real_data import load_real_kline_dataset
+
+            real_grouped, _ = load_real_kline_dataset()
+            recs_mem = real_grouped.get(item_id)
+            if recs_mem and len(recs_mem) >= 30 and recs_mem[-1].date >= date.today():
+                return recs_mem, "steamdt_openapi"
+        except Exception:
+            pass
+
     if openapi_configured():
         try:
+            # 交互分析优先复用 30min 日线缓存与 6h 小时线缓存（background auto_sync 持续增量刷新）
             records = load_market_records_for_item(
                 item_id,
                 rarity=_steamdt_rarity_for_item(item_id),
-                refresh=refresh_live,
+                refresh=False,
+                allow_stale_hourly=True,
             )
             if records:
                 return records, "steamdt_openapi"
@@ -118,7 +167,8 @@ def _records_for_item(
         records = load_market_records_for_item(
             item_id,
             rarity=_steamdt_rarity_for_item(item_id),
-            refresh=refresh_live,
+            refresh=False,
+            allow_stale_hourly=True,
         )
         if records:
             return records, "steamdt_openapi_cache"
@@ -431,6 +481,7 @@ def forecast_item(
     cost_model: CostModel = DEFAULT_COST_MODEL,
     record_ledger: bool = False,
 ) -> dict[str, object]:
+    t_start = perf_counter()
     horizon = max(1, min(int(horizon), MAX_HORIZON))
     selected_models = selected_models or [
         "naive",
@@ -455,30 +506,20 @@ def forecast_item(
         round(cost_model.capital_rate_annual, 6),
         int(cost_model.trade_lock_days),
     )
-    cache_key = (
-        item_id,
-        horizon,
-        data_path,
-        data_mtime,
-        tuple(valid_models),
-        bool(use_live),
-        cost_key,
-    )
-    now = monotonic()
-    cached = _FORECAST_CACHE.get(cache_key) if not use_live else None
-    if cached is not None and now - cached[0] <= _FORECAST_CACHE_TTL_SECONDS:
-        payload = dict(cached[1])
-        payload["generated_at"] = datetime.now(timezone.utc).isoformat()
-        return payload
-
-    grouped = group_by_item(_load_market_data_cached(data_file))
+    grouped = _load_grouped_data_cached(data_file)
     raw_records, records_source = _records_for_item(
         item_id,
         grouped,
         refresh_live=use_live,
         allow_local_fallback=True,
     )
-    snapshot, data_source = _snapshot_for_item(item_id, use_live)
+    # 已有当日真实 SteamDT K 线时跳过慢速 HTML 网页抓取（若快照缓存仍热则免费复用）
+    has_fresh_real = (
+        records_source.startswith("steamdt_openapi")
+        and bool(raw_records)
+        and raw_records[-1].date >= date.today()
+    )
+    snapshot, data_source = _snapshot_for_item(item_id, use_live, skip_network=has_fresh_real)
     raw_records = _records_with_live_snapshot(raw_records, snapshot)
     if records_source.startswith("steamdt_openapi"):
         data_source = "steamdt_openapi+snapshot" if snapshot else records_source
@@ -488,38 +529,62 @@ def forecast_item(
     if not records:
         raise KeyError(f"Unknown item_id or empty history: {item_id}")
     last_price = records[-1].price
-    prices = [record.price for record in records]
-    volatility = pstdev(_recent_log_returns(prices)) if len(prices) > 3 else 0.02
+    last_date_iso = records[-1].date.isoformat()
 
-    # 读取同源分桶的闭环自优化参数（仅使用同源真实/本地数据校准结果，绝不跨桶污染）
     is_synthetic_run = (
         records_source == "local" and Path(data_file).name == "sample_prices.csv"
     )
     opt_bucket = _source_bucket(data_source, is_synthetic=is_synthetic_run)
     bucket_cal = get_bucket_calibration(opt_bucket)
+    opt_version = int(bucket_cal.get("version", 0)) if bucket_cal else 0
+
+    cache_key = (
+        item_id,
+        horizon,
+        data_path,
+        data_mtime,
+        tuple(valid_models),
+        bool(use_live),
+        cost_key,
+        last_date_iso,
+        round(last_price, 2),
+        len(records),
+        opt_version,
+    )
+    now = monotonic()
+    if not record_ledger:
+        with _CACHE_LOCK:
+            cached = _FORECAST_CACHE.get(cache_key)
+        if cached is not None and now - cached[0] <= _FORECAST_CACHE_TTL_SECONDS:
+            payload = dict(cached[1])
+            payload["generated_at"] = datetime.now(timezone.utc).isoformat()
+            payload["cache_hit"] = True
+            payload["elapsed_ms"] = round((perf_counter() - t_start) * 1000, 1)
+            return payload
+
+    prices = [record.price for record in records]
+    volatility = pstdev(_recent_log_returns(prices)) if len(prices) > 3 else 0.02
+
     opt_shrink_map = (bucket_cal or {}).get("shrink_overrides") or {}
     opt_k_map = (bucket_cal or {}).get("k_overrides") or {}
+    phase_model = _phase_model()
+    data_file_name = Path(data_file).name
 
-    outputs: list[dict[str, object]] = []
-    model_errors: list[dict[str, str]] = []
-    for model_id in valid_models:
+    def _run_one_model(model_id: str) -> tuple[str, dict[str, object] | None, str | None]:
         try:
             model = create_model(model_id).fit(records)
             raw_points = [point.__dict__ for point in model.to_points(model.predict(horizon))]
             metrics = fast_holdout_backtest(records, type(model))
         except Exception as exc:
-            model_errors.append({"model_id": model_id, "error": str(exc)})
-            continue
+            return model_id, None, str(exc)
 
         shrink = _skill_shrink(metrics)
         auto_calibrated = False
         if model_id in opt_shrink_map:
-            # 自适应收缩仅允许更保守（避免小样本偶然拉低收缩造成过拟合风险）
             learned_shrink = float(opt_shrink_map[model_id])
             if learned_shrink > shrink:
                 shrink = learned_shrink
                 auto_calibrated = True
-        # 一次样本外切分同时算出经验分位数 k 与 Split Conformal 保形 k（避免 2 倍重复拟合）
         try:
             k_emp, k_conf, _ = calibrate_and_conformal_k(
                 records, type(model), horizon=horizon, folds=4
@@ -531,7 +596,6 @@ def forecast_item(
             interval_method = "prior_fallback"
         if model_id in opt_k_map:
             learned_k = float(opt_k_map[model_id])
-            # 向闭环实测校准 k 做 50% 融合（若实测偏窄则优先加宽）
             k_value = max(k_value, 0.5 * k_value + 0.5 * learned_k)
             interval_method = "closed_loop+conformal"
             auto_calibrated = True
@@ -556,29 +620,64 @@ def forecast_item(
             if target_price is not None and last_price
             else None,
         )
-        # 有训练好的模型时用学习式判断覆盖规则；模型缺失自动退回规则。
-        layout = learned_layout(records, _phase_model(), layout, data_key=Path(data_file).name)
-        layout_payload = layout.__dict__
-        outputs.append(
-            {
-                "model_id": model_id,
-                "name": model.info.name,
-                "category": model.info.category,
-                "description": model.info.description,
-                "metrics": metrics,
-                "valid": bool(metrics.get("valid")),
-                "reliable": is_reliable(metrics),
-                "shrink": shrink,
-                "interval_k": round(k_value, 4),
-                "interval_method": interval_method,
-                "auto_calibrated": auto_calibrated,
-                "_last_price": last_price,
-                "_points": points,
-                "_confidence": confidence,
-                "layout": layout_payload,
-                "forecast": points,
+        layout = learned_layout(records, phase_model, layout, data_key=data_file_name)
+        return model_id, {
+            "model_id": model_id,
+            "name": model.info.name,
+            "category": model.info.category,
+            "description": model.info.description,
+            "metrics": metrics,
+            "valid": bool(metrics.get("valid")),
+            "reliable": is_reliable(metrics),
+            "shrink": shrink,
+            "interval_k": round(k_value, 4),
+            "interval_method": interval_method,
+            "auto_calibrated": auto_calibrated,
+            "_last_price": last_price,
+            "_points": points,
+            "_confidence": confidence,
+            "layout": layout.__dict__,
+            "forecast": points,
+        }, None
+
+    outputs: list[dict[str, object]] = []
+    model_errors: list[dict[str, str]] = []
+    dir_workers = 0 if is_synthetic_run else 1
+    max_workers = max(1, min(6, len(valid_models) + dir_workers))
+
+    def _run_direction() -> dict[str, object]:
+        if is_synthetic_run:
+            return {
+                "available": False,
+                "direction": "ABSTAIN",
+                "p_up": 0.5,
+                "confidence_margin": 0.0,
+                "confidence_tier": "LOW",
+                "drivers": ["当前为合成样例数据；请前往「方向雷达」查看真实 SteamDT 标的信号"],
             }
-        )
+        return predict_direction_signal(records, horizon=horizon)
+
+    # 预加载科学计算库，消除多线程下 importlib._get_module_lock 竞争与卡顿
+    try:
+        import numpy  # noqa: F401
+        import scipy.stats  # noqa: F401
+        import sklearn.ensemble  # noqa: F401
+        import sklearn.linear_model  # noqa: F401
+        import sklearn.preprocessing  # noqa: F401
+    except ImportError:
+        pass
+
+    # 并行执行各候选模型与方向概率堆叠，大幅缩短单品分析耗时（顺序严格保持 deterministic）
+    with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="fcst") as pool:
+        dir_future = pool.submit(_run_direction)
+        model_futures = [pool.submit(_run_one_model, mid) for mid in valid_models]
+        for fut in model_futures:
+            mid, row, err = fut.result()
+            if row is not None:
+                outputs.append(row)
+            elif err is not None:
+                model_errors.append({"model_id": mid, "error": err})
+        direction_signal = dir_future.result()
 
     if not outputs:
         detail = "; ".join(f"{row['model_id']}: {row['error']}" for row in model_errors)
@@ -637,9 +736,9 @@ def forecast_item(
     )
     main_force_layout = learned_layout(
         records,
-        _phase_model(),
+        phase_model,
         analyze_main_force_layout(records, snapshot, best_expected),
-        data_key=Path(data_file).name,
+        data_key=data_file_name,
     )
 
     risk_report = full_risk_report(
@@ -650,21 +749,7 @@ def forecast_item(
         expected_net_return=float(best["signal"].get("net_expected_return", 0.0)),
         beats_baseline=best_beats_baseline,
     )
-    is_synthetic = (
-        records_source == "local"
-        and Path(data_file).name == "sample_prices.csv"
-    )
-    if is_synthetic:
-        direction_signal = {
-            "available": False,
-            "direction": "ABSTAIN",
-            "p_up": 0.5,
-            "confidence_margin": 0.0,
-            "confidence_tier": "LOW",
-            "drivers": ["当前为合成样例数据；请前往「方向雷达」查看真实 SteamDT 标的信号"],
-        }
-    else:
-        direction_signal = predict_direction_signal(records, horizon=horizon)
+    is_synthetic = is_synthetic_run
     data_provenance = {
         "source": records_source,
         "data_file": Path(data_file).name,
@@ -700,7 +785,9 @@ def forecast_item(
         "data_quality": quality.to_json(),
         "cost_model": cost_model.to_json(),
         "annualized_volatility": round(volatility * (365**0.5), 4),
-        "optimization_version": int(bucket_cal.get("version", 0)) if bucket_cal else 0,
+        "optimization_version": opt_version,
+        "elapsed_ms": round((perf_counter() - t_start) * 1000, 1),
+        "cache_hit": False,
         "warnings": _collect_warnings(
             quality.to_json(), best_reliable, best_beats_baseline, outputs, is_synthetic=is_synthetic
         ),
@@ -716,9 +803,12 @@ def forecast_item(
             payload["ledger_written"] = record_forecast_run(payload)
         except Exception:
             payload["ledger_written"] = 0
-    if not use_live:
-        _FORECAST_CACHE.clear()
-        _FORECAST_CACHE[cache_key] = (monotonic(), payload)
+    if not record_ledger:
+        with _CACHE_LOCK:
+            if len(_FORECAST_CACHE) >= _FORECAST_CACHE_MAX_ITEMS:
+                oldest_key = min(_FORECAST_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                _FORECAST_CACHE.pop(oldest_key, None)
+            _FORECAST_CACHE[cache_key] = (monotonic(), payload)
     return payload
 
 
