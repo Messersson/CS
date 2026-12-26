@@ -1023,13 +1023,18 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
                                 str(o.get("signal_date") or "") < as_of_iso
                                 for o in (ap_now.get("pending_buys") or []) + (ap_now.get("pending_sells") or [])
                             )
+                            current_hour_slot = datetime.now().strftime("%Y-%m-%d %H:00")
                             need_step = (
-                                str(ap_now.get("last_step_date") or "") != date.today().isoformat()
+                                str(ap_now.get("last_hourly_decision_slot") or "") != current_hour_slot
+                                or str(ap_now.get("last_step_date") or "") != date.today().isoformat()
                                 or has_due_pending
                             )
                             if need_step and not ap_now.get("kill_switch_triggered"):
-                                # 不传 grouped，确保 is_real_data=True，正常写入在线监控、校准版本与训练日志
-                                step_autopilot_live()
+                                # 每 1 小时自动重评并写入决策记录（不传 grouped，确保 is_real_data=True）
+                                step_autopilot_live(trigger_source="hourly_auto")
+                                with _LOCK:
+                                    _STATE["last_hourly_decision_slot"] = current_hour_slot
+                                    _STATE["last_hourly_decision_at"] = _now_iso()
                         except Exception:
                             pass
                     try:

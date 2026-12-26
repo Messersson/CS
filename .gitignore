@@ -33,6 +33,7 @@ data/forecast_30m_history.jsonl
 data/watched_items.json
 data/steamdt_snapshots.jsonl
 data/ai_trade_journal*.jsonl
+data/ai_hourly_decisions.jsonl
 data/ai_autopilot_account.json
 data/real_accounts.json
 data/paper_account.json

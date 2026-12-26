@@ -2425,6 +2425,24 @@ def run_autopilot_simulation(
 # Persistent Autonomous Account (持续托管账户)
 # ===========================================================================
 
+HOURLY_DECISION_ARCHIVE_FILE = DATA_DIR / "ai_hourly_decisions.jsonl"
+DECISION_LOG_KEEP_COUNT = 168  # 保留最近 7 天 × 24 小时滚动记录；全量归档至 ai_hourly_decisions.jsonl
+
+
+def _current_hour_slot(now_dt: datetime | None = None) -> str:
+    dt = now_dt or datetime.now()
+    return dt.strftime("%Y-%m-%d %H:00")
+
+
+def _append_hourly_decision_archive(entry: dict[str, Any], path: Path = HOURLY_DECISION_ARCHIVE_FILE) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
+
 def _new_empty_account(cfg: AutopilotConfig, today: date | None = None) -> dict[str, Any]:
     cfg = cfg.normalized()
     d = today or date.today()
@@ -2434,6 +2452,8 @@ def _new_empty_account(cfg: AutopilotConfig, today: date | None = None) -> dict[
         "mode": "live_autopilot",
         "started_at_date": d.isoformat(),
         "last_step_date": None,
+        "last_hourly_decision_slot": None,
+        "last_hourly_decision_at": None,
         "config": asdict(cfg),
         "cash": round(cfg.initial_capital, 2),
         "peak_equity": round(cfg.initial_capital, 2),
@@ -2694,7 +2714,9 @@ def build_autopilot_snapshot(
             for order in (account.get("pending_sells") or [])
         ],
         "trades": list(reversed(closed[-200:])),
-        "decision_log": list(reversed(account.get("decision_log", [])[-60:])),
+        "decision_log": list(reversed(account.get("decision_log", [])[-DECISION_LOG_KEEP_COUNT:])),
+        "last_hourly_decision_slot": account.get("last_hourly_decision_slot"),
+        "last_hourly_decision_at": account.get("last_hourly_decision_at"),
         "auto_step": {
             "enabled": bool((account.get("auto_step") or {}).get("enabled", True) is not False),
             "last_bar": (account.get("auto_step") or {}).get("last_bar"),
@@ -3146,6 +3168,7 @@ def step_autopilot_live(
     experiment_path: Path | None = None,
     calibration_state_path: Path | None = None,
     force_replan: bool = False,
+    trigger_source: str = "manual",
 ) -> dict[str, Any]:
     """用最新真实行情重训/打分并执行一轮 AI 自动买卖调仓。
 
@@ -3606,22 +3629,85 @@ def step_autopilot_live(
         append_journal_entries(journal_entries)
 
     equity, dd, exposure = _update_equity_point(account, today, close_map)
-    account.setdefault("decision_log", []).append(
-        {
-            "date": today.isoformat(),
-            "quote_date": as_of.isoformat(),
-            "equity": round(equity, 2),
-            "cash": round(float(account["cash"]), 2),
-            "exposure": round(exposure, 4),
-            "buys": buys_today,
-            "sells": sells_today,
-            "queued_sells": queued_sells,
-            "pending_buy_count": len(account.get("pending_buys") or []),
-            "pending_sell_count": len(account.get("pending_sells") or []),
-            "top_signals": top_signals_note,
-            "note": note,
-        }
+    now_iso = _now_iso()
+    hour_slot = _current_hour_slot()
+    open_lots_now = account.get("open_lots") or []
+    locked_now = sum(
+        1
+        for lot in open_lots_now
+        if today < _parse_date(str(lot.get("unlock_date") or today.isoformat()))
+        or (today - _parse_date(str(lot.get("entry_date") or today.isoformat()))).days < lock_days
     )
+
+    # 无论是否开新仓，每小时决策记录均补齐 Top 3 实时高置信候选以便复盘与模型训练
+    if not top_signals_note and scores:
+        top_ranked = sorted(
+            (
+                (iid, sc)
+                for iid, sc in scores.items()
+                if close_map.get(iid, 0.0) > 0
+                and item_matches_focus(iid, float(close_map.get(iid, 0.0)), cfg.focus)
+            ),
+            key=lambda kv: float(kv[1].get("edge", 0.0)),
+            reverse=True,
+        )[:3]
+        for iid, sc in top_ranked:
+            net_e = cm.net_return(float(sc.get("exp_ret", 0.0)), cfg.horizon)
+            top_signals_note.append(
+                f"{iid} P(UP)={float(sc['p_up'])*100:.1f}% 净预期{net_e*100:+.1f}%"
+            )
+
+    if account.get("kill_switch_triggered"):
+        decision_type = "RISK_LOCK"
+    elif buys_today or sells_today:
+        decision_type = "EXECUTE"
+    elif note.startswith("已挂出"):
+        decision_type = "BUY_PLAN"
+    elif queued_sells:
+        decision_type = "SELL_PLAN"
+    elif open_lots_now:
+        decision_type = "HOLD"
+    else:
+        decision_type = "WATCH"
+
+    if already_stepped and not buys_today and not sells_today and not queued_sells and not account.get("kill_switch_triggered"):
+        pb_cnt = len(account.get("pending_buys") or [])
+        ps_cnt = len(account.get("pending_sells") or [])
+        note = (
+            f"每小时重评：当前持仓 {len(open_lots_now)} 笔（T+7 锁定 {locked_now} 笔）"
+            + (f"、待买 {pb_cnt} 笔" if pb_cnt else "")
+            + (f"、待卖 {ps_cnt} 笔" if ps_cnt else "")
+            + f" · 现金 ¥{float(account['cash']):,.2f} · 今日已完成日度开仓配额，继续盯市风控与等待 T+7 解锁"
+        )
+
+    decision_entry: dict[str, Any] = {
+        "date": today.isoformat(),
+        "slot_hour": hour_slot,
+        "decided_at": now_iso,
+        "quote_date": as_of.isoformat(),
+        "trigger_source": trigger_source,
+        "decision_type": decision_type,
+        "equity": round(equity, 2),
+        "cash": round(float(account["cash"]), 2),
+        "exposure": round(exposure, 4),
+        "open_count": len(open_lots_now),
+        "locked_count": locked_now,
+        "buys": buys_today,
+        "sells": sells_today,
+        "queued_sells": queued_sells,
+        "pending_buy_count": len(account.get("pending_buys") or []),
+        "pending_sell_count": len(account.get("pending_sells") or []),
+        "top_signals": top_signals_note[:4],
+        "note": note,
+    }
+    account["last_hourly_decision_slot"] = hour_slot
+    account["last_hourly_decision_at"] = now_iso
+    log_list = account.setdefault("decision_log", [])
+    log_list.append(decision_entry)
+    if len(log_list) > DECISION_LOG_KEEP_COUNT:
+        account["decision_log"] = log_list[-DECISION_LOG_KEEP_COUNT:]
+    if is_real_data:
+        _append_hourly_decision_archive(decision_entry)
 
     save_autopilot_account(account, path)
     snap = build_autopilot_snapshot(account, grouped=grouped)

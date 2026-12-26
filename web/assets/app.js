@@ -2712,16 +2712,27 @@ function renderAutopilot(ap, mode = "sim") {
     el.addEventListener("click", () => jumpToOverviewItem(el.dataset.apItem));
   });
 
-  // Decision Log
+  // Decision Log (每小时自动重评 + 手动触发完整留档)
   const logs = ap.decision_log || [];
+  const decTypeLabel = {
+    BUY_PLAN: ["挂买计划", "pill-up"],
+    SELL_PLAN: ["挂卖计划", "pill-live"],
+    EXECUTE: ["成交执行", "pill-live"],
+    HOLD: ["持仓观察", "pill-warn"],
+    WATCH: ["空仓观望", "pill-warn"],
+    RISK_LOCK: ["风控熔断", "pill-live"],
+  };
   byId("apDecisionLog").innerHTML = logs.length
     ? logs.map((entry) => {
         const buyTags = (entry.buys || []).map((b) => `<span class="ap-tag ap-tag-buy">买 ${escapeHtml(localizeText(b))}</span>`).join("");
         const sellTags = (entry.sells || []).map((sTxt) => `<span class="ap-tag ap-tag-sell">卖 ${escapeHtml(localizeText(sTxt))}</span>`).join("");
-        const sigText = (entry.top_signals || []).slice(0, 2).map((x) => localizeText(x)).join(" · ");
+        const sigText = (entry.top_signals || []).slice(0, 3).map((x) => localizeText(x)).join(" · ");
+        const whenTxt = entry.slot_hour || entry.date || "--";
+        const srcBadge = entry.trigger_source === "hourly_auto" ? `<span class="pill" style="font-size:10px;padding:1px 6px">每小时自动</span>` : "";
+        const [dtLbl, dtCls] = decTypeLabel[entry.decision_type] || ["决策记录", "pill-warn"];
         return `<div class="ap-log-item">
           <div class="ap-log-head">
-            <strong>${escapeHtml(entry.date)}</strong>
+            <strong style="display:flex;align-items:center;gap:6px">${escapeHtml(whenTxt)} <span class="pill ${dtCls}" style="font-size:10px;padding:1px 6px">${dtLbl}</span> ${srcBadge}</strong>
             <span>权益 ${money(entry.equity)} · 仓位 ${percent(entry.exposure, 0)}</span>
           </div>
           <div class="card-sub" style="color:var(--ink-2)">${escapeHtml(entry.note || "")}</div>
@@ -2729,7 +2740,7 @@ function renderAutopilot(ap, mode = "sim") {
           ${sigText ? `<div class="card-sub">Top 信号：${escapeHtml(sigText)}</div>` : ""}
         </div>`;
       }).join("")
-    : `<div class="empty-box">暂无调仓决策日志</div>`;
+    : `<div class="empty-box">暂无调仓决策日志（后台每 1 小时自动重评并写入记录）</div>`;
 
   // Open Positions
   const openPos = ap.open_positions || [];
