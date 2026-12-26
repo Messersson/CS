@@ -1318,12 +1318,37 @@ async function runDirectionRadar() {
 }
 
 function jumpToItem(itemId) {
+  if (!itemId) return;
   state.itemFilter = "";
-  byId("itemSearch").value = "";
-  renderItems();
-  byId("itemSelect").value = itemId;
+  const searchEl = byId("itemSearch");
+  if (searchEl) searchEl.value = "";
+  const sel = byId("itemSelect");
+  if (sel) {
+    if (!Array.from(sel.options).some((o) => o.value === itemId)) {
+      renderItems();
+    }
+    if (!Array.from(sel.options).some((o) => o.value === itemId)) {
+      const opt = document.createElement("option");
+      opt.value = itemId;
+      opt.textContent = itemName(itemId);
+      opt.title = itemId;
+      sel.appendChild(opt);
+    }
+    sel.value = itemId;
+  }
+  const titleEl = byId("chartTitle");
+  if (titleEl) titleEl.textContent = `${itemName(itemId)} · 正在加载分析...`;
   activateView("overview");
+  requestAnimationFrame(() => {
+    const hero = byId("priceChart")?.closest(".card") || byId("chartTitle");
+    if (hero && hero.scrollIntoView) {
+      hero.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  });
   runForecast();
+  loadPlatformCompare(itemId, 0, false);
 }
 
 async function runMarketReport() {
@@ -2398,13 +2423,7 @@ async function resetAutopilotLive() {
 }
 
 function jumpToOverviewItem(itemId) {
-  if (!itemId) return;
-  const sel = byId("itemSelect");
-  if (sel && Array.from(sel.options).some((o) => o.value === itemId)) {
-    sel.value = itemId;
-  }
-  activateView("overview");
-  runForecast();
+  jumpToItem(itemId);
 }
 
 function renderAutopilot(ap, mode = "sim") {
@@ -4006,7 +4025,7 @@ async function loadArbitrageBoard() {
       const age = r.quote_age_minutes == null ? "--" : `${Math.round(r.quote_age_minutes)} 分钟前`;
       // 保本跌幅：卖出价在 T+7 保护期内可下跌而不亏损的幅度；越小越脆弱
       return `<tr>
-        <td><strong>${escapeHtml(itemName(r.item_id))}</strong></td>
+        <td><span class="clickable-item" data-arb-item="${escapeHtml(r.item_id)}" title="${escapeHtml(r.item_id)}">${escapeHtml(itemName(r.item_id))}</span></td>
         <td>${escapeHtml(r.buy_label || r.buy_platform)}</td>
         <td class="is-num">${money(r.buy_price)}</td>
         <td>${escapeHtml(r.sell_label || r.sell_platform)}</td>
@@ -4019,6 +4038,9 @@ async function loadArbitrageBoard() {
         <td class="is-num">${escapeHtml(age)}</td>
       </tr>`;
     }).join("");
+    body.querySelectorAll("[data-arb-item]").forEach((el) => {
+      el.addEventListener("click", () => jumpToItem(el.dataset.arbItem));
+    });
   } catch (_) {}
 }
 
