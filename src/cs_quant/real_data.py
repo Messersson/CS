@@ -96,17 +96,22 @@ def _prefix_of_kline_file(file_name: str) -> tuple[str, int]:
     return stem, 1
 
 
+_CORE_ZH_FILE = Path(__file__).with_name("core_zh_names.json")
 _KNOWN_NAMES_CACHE: dict[str, str] | None = None
 _ZH_DISPLAY_NAMES_CACHE: dict[str, str] | None = None
 _KNOWN_NAMES_BASE_SIG: tuple[bool, int, int] | None = None
+_BASE_SKIN_ZH_CACHE: dict[str, str] | None = None
+_SPACE_SLUG_ZH_CACHE: dict[str, str] | None = None
 
 
 def _ensure_item_caches() -> tuple[dict[str, str], dict[str, str]]:
-    """一次性加载 base_items、内置核心池与快照，建立 slug→规范英文名 与 官方中文名 缓存。
+    """一次性加载内置 700 品中文字典、base_items 与快照，建立 slug→规范英文名 与 官方中文名 缓存。
 
-    当 ``steamdt_base_items.json`` 后续刚拉取完成或更新时自动重建，避免新服务器长期退化为残缺 slug 名。
+    内置 ``src/cs_quant/core_zh_names.json`` 随 Git 仓库发布，即使新部署的服务器尚无
+    ``data/steamdt_base_items.json`` 或接口暂时限频，全站 700 品也能立即显示官方中文名与规范英文名；
+    当 ``steamdt_base_items.json`` 后续拉取完成或更新时自动覆盖扩充至 4.5 万品。
     """
-    global _KNOWN_NAMES_CACHE, _ZH_DISPLAY_NAMES_CACHE, _KNOWN_NAMES_BASE_SIG
+    global _KNOWN_NAMES_CACHE, _ZH_DISPLAY_NAMES_CACHE, _KNOWN_NAMES_BASE_SIG, _BASE_SKIN_ZH_CACHE, _SPACE_SLUG_ZH_CACHE
     base_path = DATA_DIR / "steamdt_base_items.json"
     base_sig = _file_sig(base_path)
     if (
@@ -117,14 +122,29 @@ def _ensure_item_caches() -> tuple[dict[str, str], dict[str, str]]:
         return _KNOWN_NAMES_CACHE, _ZH_DISPLAY_NAMES_CACHE
     mapping: dict[str, str] = {}
     zh_map: dict[str, str] = {}
-    # 先注入内置 CORE_LIQUID_ITEMS，确保新部署服务器即使尚无 base_items.json 也绝不会出现残缺 slug 名
+    # 1) 优先加载随仓库发布的内置 700 品中文字典（零网络依赖、新服务器秒出中文）
+    if _CORE_ZH_FILE.exists():
+        try:
+            core_zh = json.loads(_CORE_ZH_FILE.read_text(encoding="utf-8"))
+            if isinstance(core_zh, dict):
+                for mhn, dn in core_zh.items():
+                    mhn_s = str(mhn).strip()
+                    dn_s = str(dn).strip()
+                    if mhn_s:
+                        mapping[_slug_of(mhn_s)] = mhn_s
+                        if dn_s:
+                            zh_map[mhn_s] = dn_s
+        except (OSError, json.JSONDecodeError):
+            pass
+    # 2) 补齐核心列表 slug（防遗漏）
     try:
         from .auto_sync import CORE_LIQUID_ITEMS, PRIORITY_SYNC_ITEMS
 
         for mhn in (*PRIORITY_SYNC_ITEMS, *CORE_LIQUID_ITEMS):
-            mapping[_slug_of(mhn)] = mhn
+            mapping.setdefault(_slug_of(mhn), mhn)
     except Exception:
         pass
+    # 3) 若本地已有完整 steamdt_base_items.json（45,951 品），叠加覆盖至全库
     if base_path.exists():
         try:
             payload = json.loads(base_path.read_text(encoding="utf-8"))
@@ -143,6 +163,8 @@ def _ensure_item_caches() -> tuple[dict[str, str], dict[str, str]]:
     _KNOWN_NAMES_CACHE = mapping
     _ZH_DISPLAY_NAMES_CACHE = zh_map
     _KNOWN_NAMES_BASE_SIG = base_sig
+    _BASE_SKIN_ZH_CACHE = None
+    _SPACE_SLUG_ZH_CACHE = None
     return mapping, zh_map
 
 
@@ -160,9 +182,6 @@ _WEAR_ZH_MAP: dict[str, str] = {
     "Battle-Scarred": "战痕累累",
 }
 
-_BASE_SKIN_ZH_CACHE: dict[str, str] | None = None
-
-
 def _get_base_skin_zh_map(zh_map: dict[str, str]) -> dict[str, str]:
     """从官方字典构建 `{无磨损英文基础名: 无磨损中文基础名}` 映射，供样例/无★前缀条目兜底翻译。"""
     global _BASE_SKIN_ZH_CACHE
@@ -179,6 +198,19 @@ def _get_base_skin_zh_map(zh_map: dict[str, str]) -> dict[str, str]:
                 base[en_base[2:]] = zh_base
     _BASE_SKIN_ZH_CACHE = base
     return base
+
+
+def _get_space_slug_zh_map(zh_map: dict[str, str]) -> dict[str, str]:
+    """为历史残留的残缺 slug 名（如 ``AK-47 Fire Serpent Field-Tested``）建立中文兜底映射。"""
+    global _SPACE_SLUG_ZH_CACHE
+    if _SPACE_SLUG_ZH_CACHE is not None:
+        return _SPACE_SLUG_ZH_CACHE
+    out: dict[str, str] = {}
+    for mhn, dn in zh_map.items():
+        space_slug = _slug_of(mhn).replace("_", " ")
+        out.setdefault(space_slug, dn)
+    _SPACE_SLUG_ZH_CACHE = out
+    return out
 
 
 def _resolve_zh_name(
@@ -200,6 +232,9 @@ def _resolve_zh_name(
         zh_base = base_map.get(en_base) or base_map.get(f"★ {en_base}")
         if zh_base and wear_zh:
             return f"{zh_base} ({wear_zh})"
+    slug_hit = _get_space_slug_zh_map(zh_map).get(norm)
+    if slug_hit:
+        return slug_hit
     return None
 
 

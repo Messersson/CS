@@ -9,6 +9,14 @@
 
 ---
 
+## [1.31.0] - 2026-12-26
+
+### 修复（内置 700 品官方中文字典，彻底解决新服务器英文/残缺饰品名问题）
+- **随仓库内置 `src/cs_quant/core_zh_names.json`（700/700 官方中文名，61KB，零密钥零行情）**：此前 `data/steamdt_base_items.json` 因体积 41MB 未入库，导致全新部署的服务器在拉取目录完成前没有任何英→中映射。现启动即毫秒级加载内置 700 品官方中文字典，并在 `steamdt_base_items.json` 到位后自动叠加扩充至 4.5 万品。
+- **兼容历史残留残缺 slug 名中文显示**（`src/cs_quant/real_data.py`）：新增 `_get_space_slug_zh_map()` 兜底，即便历史日志/榜单中残留 `AK-47 Fire Serpent Field-Tested`、`Blueberries Buckshot NSWC SEAL` 等无 `|`/`()` 名称，也能自动准确显示官方中文名。
+
+---
+
 ## [1.30.1] - 2026-12-26
 
 ### 修复（全站请求瞬断自动重试与友好中文提示）
