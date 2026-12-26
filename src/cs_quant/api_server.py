@@ -509,10 +509,22 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 raw_key = str(body.get("api_key") or "")
                 slot = str(body.get("slot") or "primary").strip().lower()
                 status = save_steamdt_api_key(raw_key, slot=slot, remove_legacy=(slot == "primary"))
-                self._send_json({"ok": True, "steamdt": status})
+                sync_state = None
+                try:
+                    if status.get("configured") or (status.get("backup") or {}).get("configured"):
+                        sync_state = trigger_sync_async(include_hourly=True)
+                except Exception:
+                    sync_state = None
+                self._send_json({"ok": True, "steamdt": status, "sync": sync_state})
             elif parsed.path == "/api/steamdt/config/migrate":
                 status = migrate_legacy_steamdt_key()
-                self._send_json({"ok": True, "steamdt": status})
+                sync_state = None
+                try:
+                    if status.get("configured"):
+                        sync_state = trigger_sync_async(include_hourly=True)
+                except Exception:
+                    sync_state = None
+                self._send_json({"ok": True, "steamdt": status, "sync": sync_state})
             elif parsed.path == "/api/steamdt/config/delete":
                 slot = str(body.get("slot") or "primary").strip().lower()
                 status = clear_steamdt_api_key(slot=slot)

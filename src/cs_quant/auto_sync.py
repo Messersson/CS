@@ -847,8 +847,9 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
                     if is_new:
                         with _LOCK:
                             _STATE["pool_count"] = int(_STATE.get("pool_count") or 0) + 1
-                    # 每 50 个新标的刷新一次面板缓存，避免高频抖动拖慢前端排行与预测
-                    if updated_daily % 50 == 0:
+                    # 冷启动期每 20 个新标的就刷新面板缓存，让前端尽快看到真实池与信号；稳态每 50 个刷新
+                    flush_step = 20 if len(existing_grouped) < 50 else 50
+                    if updated_daily % flush_step == 0:
                         invalidate_panel_cache()
             except Exception as exc:
                 failed_daily += 1
@@ -1088,6 +1089,13 @@ def _loop() -> None:
     if _STOP_EVENT.wait(2.0):
         return
     while not _STOP_EVENT.is_set():
+        if not openapi_configured():
+            with _LOCK:
+                _STATE.update({"enabled": False, "running": False, "phase": "no_api_key", "last_error": "未配置 STEAMDT_API_KEY"})
+            # 未配密钥时每 30 秒重试检测（避免写完密钥后干等 30 分钟！）
+            if _STOP_EVENT.wait(30.0):
+                return
+            continue
         _run_one_cycle(include_hourly=True)
         if _STOP_EVENT.wait(SYNC_INTERVAL_SECONDS):
             return
