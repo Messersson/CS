@@ -388,13 +388,14 @@ def summarize_committee_status(
     *,
     opinions_path: Path = OPINIONS_ARCHIVE_FILE,
     cache_path: Path = CACHE_FILE,
+    grouped: dict[str, list[Any]] | None = None,
 ) -> dict[str, Any]:
-    """返回多 AI 委员会设置、归档记录数量与已到期意见真实命中率统计。"""
+    """返回多 AI 委员会设置、归档记录数量与已到期意见真实命中率 PK 统计。"""
     settings = get_committee_settings()
     cache = _load_cache(cache_path)
     total_records = 0
     by_source: dict[str, int] = {}
-    recent: list[dict[str, Any]] = []
+    all_rows: list[dict[str, Any]] = []
     if opinions_path.exists():
         try:
             for line in opinions_path.read_text(encoding="utf-8").splitlines():
@@ -405,15 +406,65 @@ def summarize_committee_status(
                 total_records += 1
                 src = str(rec.get("source") or "unknown")
                 by_source[src] = by_source.get(src, 0) + 1
-                recent.append(rec)
+                all_rows.append(rec)
         except Exception:
             pass
+
+    # 对照到期后的真实收盘价计算多 AI 意见真实命中率
+    matured = 0
+    hits = 0
+    rets: list[float] = []
+    buy_hits = 0
+    buy_cnt = 0
+    if all_rows:
+        if grouped is None:
+            try:
+                from .real_data import load_real_kline_dataset
+
+                grouped, _ = load_real_kline_dataset()
+            except Exception:
+                grouped = {}
+        today = date.today()
+        for rec in all_rows:
+            iid = str(rec.get("item_id") or "")
+            d_str = str(rec.get("as_of_date") or "")[:10]
+            hz = int(rec.get("horizon") or 7)
+            entry_px = float(rec.get("last_price") or 0.0)
+            act = str(rec.get("action") or "HOLD").upper()
+            if not iid or not d_str or entry_px <= 0 or iid not in grouped:
+                continue
+            try:
+                as_of_d = date.fromisoformat(d_str)
+            except ValueError:
+                continue
+            if (today - as_of_d).days < hz:
+                continue
+            target_d = as_of_d.toordinal() + hz
+            future_rec = next((r for r in grouped[iid] if r.date.toordinal() >= target_d), None)
+            if not future_rec or future_rec.price <= 0:
+                continue
+            real_ret = (float(future_rec.price) - entry_px) / entry_px
+            matured += 1
+            rets.append(real_ret)
+            if (act == "BUY" and real_ret > 0) or (act == "SELL" and real_ret < 0) or (act == "HOLD" and abs(real_ret) <= 0.03):
+                hits += 1
+            if act == "BUY":
+                buy_cnt += 1
+                if real_ret > 0:
+                    buy_hits += 1
 
     return {
         "settings": settings,
         "cache_entries": len(cache),
         "total_opinions": total_records,
         "by_source": by_source,
-        "recent": list(reversed(recent[-12:])),
+        "accuracy_pk": {
+            "matured_count": matured,
+            "hit_rate": round(hits / matured, 4) if matured else None,
+            "avg_real_return": round(sum(rets) / len(rets), 4) if rets else None,
+            "buy_count": buy_cnt,
+            "buy_hit_rate": round(buy_hits / buy_cnt, 4) if buy_cnt else None,
+        },
+        "recent": list(reversed(all_rows[-12:])),
         "generated_at": _now_iso(),
     }

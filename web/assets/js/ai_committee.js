@@ -35,7 +35,7 @@ function renderAiTrendCell(itemId) {
   const total = Number(op.model_count || 1);
   const vTag = total >= 2 ? `(${votes.BUY || 0}买/${votes.SELL || 0}卖)` : "";
   const title = `${op.summary || ""} | 目标 ¥${Number(op.target_price || 0).toFixed(2)} | 主力：${op.smart_money_attitude || "--"}`;
-  return `<div class="ai-trend-cell" title="${escapeHtml(title)}">${renderAiMiniSpark(op.forecast_curve, isUp)}<span class="${cls}">${actText} ${signedPercent(ret, 1)}</span>${vTag ? `<small>${vTag}</small>` : ""}</div>`;
+  return `<div class="ai-trend-cell" style="cursor:pointer" data-jump-ai="${escapeHtml(itemId)}" title="${escapeHtml(title)}">${renderAiMiniSpark(op.forecast_curve, isUp)}<span class="${cls}">${actText} ${signedPercent(ret, 1)}</span>${vTag ? `<small>${vTag}</small>` : ""}</div>`;
 }
 
 async function runBatchAiPredict(itemIds, { source = "batch", btnId = null, statusId = null, onDone = null } = {}) {
@@ -312,6 +312,32 @@ async function loadPanelMlStatus() {
           </tr>`;
       })
       .join("");
+    const sw = d.horizon_sweep;
+    const swBody = byId("pmSweepBody");
+    const swMeta = byId("pmSweepMeta");
+    if (sw && swBody && Array.isArray(sw.horizons) && sw.horizons.length) {
+      if (swMeta) swMeta.textContent = `最新跨周期扫描 · 耗时 ${sw.elapsed_sec}s · ${sw.n_folds} 折 Expanding Purged Walk-Forward`;
+      swBody.innerHTML = sw.horizons
+        .map((r) => {
+          const bCls = r.top5_net_buff > 0 ? "is-up" : "is-down";
+          const yCls = r.top5_net_youpin > 0 ? "is-up" : "is-down";
+          const y20Cls = r.top20_net_youpin > 0 ? "is-up" : "is-down";
+          return `
+            <tr>
+              <td><b>${r.horizon} 天</b></td>
+              <td class="is-num is-up">${Number(r.rank_ic).toFixed(4)}</td>
+              <td class="is-num">${Number(r.icir).toFixed(3)}</td>
+              <td class="is-num">${Number(r.auc).toFixed(4)}</td>
+              <td class="is-num">${signedPercent(r.market_avg_ret)}</td>
+              <td class="is-num">${signedPercent(r.top5_gross)}</td>
+              <td class="is-num ${bCls}"><b>${signedPercent(r.top5_net_buff)}</b></td>
+              <td class="is-num ${yCls}"><b>${signedPercent(r.top5_net_youpin)}</b></td>
+              <td class="is-num">${percent(r.top5_tb_win, 1)}</td>
+              <td class="is-num ${y20Cls}">${signedPercent(r.top20_net_youpin)}</td>
+            </tr>`;
+        })
+        .join("");
+    }
   } catch (err) {
     if (meta) meta.textContent = `加载 Panel ML 状态失败：${err.message || err}`;
   }
@@ -377,6 +403,12 @@ function wirePanelMlUI() {
         btn.disabled = false;
         btn.textContent = "P10/50/90";
       }
+    }
+  });
+  document.addEventListener("click", (e) => {
+    const cell = e.target.closest("[data-jump-ai]");
+    if (cell && cell.dataset.jumpAi && typeof jumpToItem === "function") {
+      jumpToItem(cell.dataset.jumpAi);
     }
   });
   loadPanelMlStatus();

@@ -41,6 +41,7 @@ from .real_data import load_real_kline_dataset
 
 
 BENCHMARK_FILE = DATA_DIR / "panel_ml_benchmark.json"
+HORIZON_SWEEP_FILE = DATA_DIR / "panel_ml_horizon_sweep.json"
 MODEL_CACHE_TTL_SEC = 6 * 3600
 
 CAT_TO_ID = {"gun": 0, "glove": 1, "knife": 2, "case": 3, "other": 4}
@@ -519,6 +520,7 @@ def _fit_and_predict_models(
             l2_leaf_reg=5.0,
             random_seed=42,
             verbose=0,
+            allow_writing_files=False,
             thread_count=-1,
         )
         reg.fit(X_tr, y_reg_tr)
@@ -531,6 +533,7 @@ def _fit_and_predict_models(
             l2_leaf_reg=5.0,
             random_seed=42,
             verbose=0,
+            allow_writing_files=False,
             thread_count=-1,
         )
         clf.fit(X_tr, y_cls_tr)
@@ -796,3 +799,170 @@ def load_saved_benchmark(path: Path = BENCHMARK_FILE) -> dict[str, Any] | None:
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
+
+
+def load_saved_horizon_sweep(path: Path = HORIZON_SWEEP_FILE) -> dict[str, Any] | None:
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def run_panel_horizon_sweep(
+    grouped: dict[str, list[MarketRecord]] | None = None,
+    *,
+    horizons: tuple[int, ...] = (7, 14, 21, 30),
+    n_folds: int = 3,
+    save_path: Path | None = HORIZON_SWEEP_FILE,
+) -> dict[str, Any]:
+    """用真实 LightGBM（ICIR/AUC 最强且速度最快）实测 7/14/21/30 天 × Top-5 / Top-20 扣费净收益。"""
+    t0 = time.perf_counter()
+    if grouped is None:
+        grouped, _ = load_real_kline_dataset()
+    backends = detect_ml_backends()
+    has_lgb = bool(backends.get("lightgbm"))
+    cm_buff = sell_fee_only_model("buff")
+    cm_youpin = sell_fee_only_model("youpin")
+
+    rows: list[dict[str, Any]] = []
+    for hz in horizons:
+        panel = build_panel_matrix(grouped, horizon=hz, min_history=60, include_live_tail=False)
+        mask = panel["has_label"]
+        X = panel["X"][mask]
+        dates = panel["dates"][mask]
+        fwd_ret = panel["fwd_ret"][mask]
+        excess_ret = panel["excess_ret"][mask]
+        y_up = panel["y_up"][mask]
+        y_tb = panel["y_tb"][mask]
+        uniq_d = sorted(set(dates.tolist()))
+        if len(uniq_d) < hz + 60:
+            continue
+
+        test_start_idx = max(int(len(uniq_d) * 0.55), hz + 30)
+        fold_len = max(12, (len(uniq_d) - test_start_idx) // n_folds)
+
+        ics, aucs = [], []
+        top5_g, top10_g, top20_g, mkt_g, tb5 = [], [], [], [], []
+        for f in range(n_folds):
+            t_lo = test_start_idx + f * fold_len
+            t_hi = len(uniq_d) if f == n_folds - 1 else min(len(uniq_d), t_lo + fold_len)
+            if t_lo >= len(uniq_d):
+                break
+            cutoff = uniq_d[max(0, t_lo - hz)]
+            tr_m = dates < cutoff
+            te_m = (dates >= uniq_d[t_lo]) & (dates <= uniq_d[t_hi - 1])
+            if tr_m.sum() < 300 or te_m.sum() < 50:
+                continue
+
+            if has_lgb:
+                import lightgbm as lgb
+
+                reg = lgb.LGBMRegressor(
+                    n_estimators=220, learning_rate=0.04, num_leaves=31,
+                    subsample=0.8, colsample_bytree=0.8, min_child_samples=40,
+                    reg_alpha=1.0, reg_lambda=2.0, n_jobs=-1, random_state=42, verbose=-1,
+                )
+                reg.fit(X[tr_m], excess_ret[tr_m])
+                preg = reg.predict(X[te_m])
+                clf = lgb.LGBMClassifier(
+                    n_estimators=220, learning_rate=0.04, num_leaves=31,
+                    subsample=0.8, colsample_bytree=0.8, min_child_samples=40,
+                    reg_alpha=1.0, reg_lambda=2.0, n_jobs=-1, random_state=42, verbose=-1,
+                )
+                clf.fit(X[tr_m], y_up[tr_m])
+                pprob = clf.predict_proba(X[te_m])[:, 1]
+            else:
+                from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
+
+                reg = HistGradientBoostingRegressor(max_iter=180, learning_rate=0.05, max_depth=5, random_state=42)
+                reg.fit(X[tr_m], excess_ret[tr_m])
+                preg = reg.predict(X[te_m])
+                clf = HistGradientBoostingClassifier(max_iter=180, learning_rate=0.05, max_depth=5, random_state=42)
+                clf.fit(X[tr_m], y_up[tr_m])
+                pprob = clf.predict_proba(X[te_m])[:, 1]
+
+            # 综合排序得分：超额预期 × 0.5 + 校准概率偏离 × 0.5
+            score = preg + 0.08 * (pprob - 0.5)
+            te_d = dates[te_m]
+            te_f = fwd_ret[te_m]
+            te_t = y_tb[te_m]
+            aucs.append(_roc_auc(y_up[te_m], pprob))
+            mkt_g.append(float(np.expm1(te_f).mean()))
+            for d_str in sorted(set(te_d.tolist())):
+                dm = te_d == d_str
+                if dm.sum() < 25:
+                    continue
+                ics.append(_spearman_corr(score[dm], te_f[dm]))
+                order = np.argsort(score[dm])
+                top5_g.append(float(np.expm1(te_f[dm][order[-5:]]).mean()))
+                top10_g.append(float(np.expm1(te_f[dm][order[-10:]]).mean()))
+                top20_g.append(float(np.expm1(te_f[dm][order[-20:]]).mean()))
+                tb5.append(float(te_t[dm][order[-5:]].mean()))
+
+        if not ics:
+            continue
+        ic_m = float(np.mean(ics))
+        ic_s = float(np.std(ics)) or 1.0
+        g5 = float(np.mean(top5_g))
+        g10 = float(np.mean(top10_g))
+        g20 = float(np.mean(top20_g))
+        mg = float(np.mean(mkt_g))
+        rows.append(
+            {
+                "horizon": hz,
+                "engine": "lightgbm" if has_lgb else "sklearn_hgb",
+                "rank_ic": round(ic_m, 4),
+                "icir": round(ic_m / ic_s, 3),
+                "auc": round(float(np.mean(aucs)), 4),
+                "market_avg_ret": round(mg, 4),
+                "top5_gross": round(g5, 4),
+                "top5_net_buff": round(cm_buff.net_return(g5, hz), 4),
+                "top5_net_youpin": round(cm_youpin.net_return(g5, hz), 4),
+                "top5_tb_win": round(float(np.mean(tb5)), 4),
+                "top10_gross": round(g10, 4),
+                "top10_net_youpin": round(cm_youpin.net_return(g10, hz), 4),
+                "top20_gross": round(g20, 4),
+                "top20_net_buff": round(cm_buff.net_return(g20, hz), 4),
+                "top20_net_youpin": round(cm_youpin.net_return(g20, hz), 4),
+            }
+        )
+
+    rep = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "elapsed_sec": round(time.perf_counter() - t0, 2),
+        "n_folds": n_folds,
+        "horizons": rows,
+    }
+    if save_path is not None:
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        save_path.write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
+    return rep
+
+
+def get_panel_ranking_latest(
+    *,
+    horizon: int = 14,
+    limit: int = 60,
+    grouped: dict[str, list[MarketRecord]] | None = None,
+) -> list[dict[str, Any]]:
+    """返回最新一日全市场 Panel GBDT 融合排序 Top N（复用 6h 缓存）。"""
+    hz = max(1, int(horizon))
+    if grouped is None:
+        grouped, _ = load_real_kline_dataset()
+    # 触发或命中缓存
+    any_item = next(iter(grouped.keys()), None)
+    if not any_item:
+        return []
+    predict_panel_quantiles_latest(any_item, horizon=hz, grouped=grouped)
+    max_d = max((recs[-1].date.isoformat() for recs in grouped.values() if recs), default="")
+    with _LOCK:
+        hit = _TRAINED_MODELS.get((hz, max_d))
+        pred_map = hit[1] if hit else {}
+    rows = sorted(
+        pred_map.values(),
+        key=lambda r: (float(r.get("ensemble_ret") or 0.0) + 0.08 * (float(r.get("p_up") or 0.5) - 0.5)),
+        reverse=True,
+    )
+    return rows[: max(1, int(limit))]

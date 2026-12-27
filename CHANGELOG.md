@@ -9,6 +9,21 @@
 
 ---
 
+## [1.40.0] - 2026-12-27
+
+### 闭环全部多 AI 委员会缺口 + LightGBM 跨周期（7/14/21/30 天）实测排行榜
+- **Panel ML 跨周期 × 头部集中度实测**（`src/cs_quant/panel_ml.py`）：
+  - 新增 `run_panel_horizon_sweep()`（7/14/21/30 天 × Top-5 / Top-10 / Top-20 × BUFF 2.5% vs 悠悠 2.0%）、`get_panel_ranking_latest()` 与接口 `/api/panel-ml/horizons`、`/api/panel-ml/ranking`、`/api/panel-ml/horizon-sweep`；
+  - CatBoost 启用 `allow_writing_files=False`，杜绝临时目录 `catboost_info/` 污染仓库；
+  - **`模型对比`** 页新增跨周期实测结果表。
+- **彻底闭环多 AI 委员会与月度训练 5 个细项**：
+  - `src/cs_quant/ai_autopilot.py`：`vote_gate` 真正拦截 ≥50% AI 看空的拟买单；`supplement` 将通过本地净收益与 T+7 闸门的 AI 提名加入买入规划（并复用结果避免重复调 API）；
+  - `src/cs_quant/ai_committee.py`：`summarize_committee_status()` 新增对照到期真实收盘价计算的 `accuracy_pk`（真实命中率 / 买入胜率 / 平均收益）；
+  - `src/cs_quant/monthly_ai_trainer.py`：诊断摘要拼入 `real_desk` 实盘摘要与 `optimizer_history.jsonl` 历史记录；`apply_monthly_proposal()` / `rollback_monthly_proposal()` 同步更新并备份托管账户 `buy_threshold` / `take_profit_pct` / `stop_loss_pct`；支持 Webhook 自动推送月度报告；
+  - `web/assets/js/ai_committee.js`：`AI 趋势` 单元格支持点击直达 `单品分析` 查看叠加曲线。
+
+---
+
 ## [1.39.0] - 2026-12-27
 
 ### 核心量化模型深度升级：全市场横截面 Panel GBDT 引擎（真 LightGBM · XGBoost · CatBoost）

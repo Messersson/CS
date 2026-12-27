@@ -27,8 +27,11 @@ from .monthly_ai_trainer import (
 )
 from .panel_ml import (
     detect_ml_backends,
+    get_panel_ranking_latest,
     load_saved_benchmark,
+    load_saved_horizon_sweep,
     predict_panel_quantiles_latest,
+    run_panel_horizon_sweep,
     run_panel_ml_benchmark,
 )
 from .llm_providers import (
@@ -425,7 +428,20 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/trainer/monthly/status":
                 self._send_json(get_monthly_training_status())
             elif parsed.path == "/api/panel-ml/status":
-                self._send_json({"backends": detect_ml_backends(), "benchmark": load_saved_benchmark()})
+                self._send_json(
+                    {
+                        "backends": detect_ml_backends(),
+                        "benchmark": load_saved_benchmark(),
+                        "horizon_sweep": load_saved_horizon_sweep(),
+                    }
+                )
+            elif parsed.path == "/api/panel-ml/horizons":
+                self._send_json({"horizon_sweep": load_saved_horizon_sweep()})
+            elif parsed.path == "/api/panel-ml/ranking":
+                params = parse_qs(parsed.query)
+                hz = int(params.get("horizon", ["14"])[0])
+                lim = min(200, max(1, int(params.get("limit", ["60"])[0])))
+                self._send_json({"items": get_panel_ranking_latest(horizon=hz, limit=lim)})
             elif parsed.path == "/api/panel-ml/predict":
                 params = parse_qs(query := parsed.query)
                 item = unquote(params.get("item", [""])[0]).strip()
@@ -884,6 +900,10 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 folds = min(5, max(2, int(body.get("n_folds") or 3)))
                 rep = run_panel_ml_benchmark(horizon=hz, n_folds=folds)
                 self._send_json({"ok": True, "benchmark": rep})
+            elif parsed.path == "/api/panel-ml/horizon-sweep":
+                folds = min(5, max(2, int(body.get("n_folds") or 3)))
+                rep = run_panel_horizon_sweep(n_folds=folds)
+                self._send_json({"ok": True, "horizon_sweep": rep})
             else:
                 self._send_json({"error": "Not found"}, status=404)
         except (ValueError, KeyError, TypeError) as exc:

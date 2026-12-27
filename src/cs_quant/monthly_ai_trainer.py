@@ -187,6 +187,32 @@ def _build_diagnostic_digest(
     wins = sum(1 for t in closed if float(t.get("net_pnl") or 0.0) > 0)
     tot_realized = sum(float(t.get("net_pnl") or 0.0) for t in closed)
     committee_st = summarize_committee_status()
+    # 拼入 real_desk 实盘账本摘要（若存在）
+    realdesk_digest: dict[str, Any] = {}
+    try:
+        from .real_desk import load_real_accounts
+
+        racc = load_real_accounts()
+        fills = (racc.get("fills") or [])[-30:]
+        realdesk_digest = {
+            "open_lots": len(racc.get("lots") or []),
+            "recent_fills": len(fills),
+            "total_cash": round(sum(float(v.get("cash") or 0.0) for v in (racc.get("platforms") or {}).values()), 2),
+        }
+    except Exception:
+        realdesk_digest = {}
+    # 拼入最近 5 条 optimizer_history.jsonl 历史调参记录
+    opt_hist_recent: list[dict[str, Any]] = []
+    try:
+        from .auto_optimizer import DEFAULT_HISTORY_FILE as OPT_HIST_FILE
+
+        if OPT_HIST_FILE.exists():
+            lines = [ln.strip() for ln in OPT_HIST_FILE.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            for ln in lines[-5:]:
+                obj = json.loads(ln)
+                opt_hist_recent.append({"version": obj.get("version"), "timestamp": obj.get("timestamp"), "reason": obj.get("reason")})
+    except Exception:
+        opt_hist_recent = []
     return {
         "as_of_date": date.today().isoformat(),
         "current_direction_weights": cur_weights,
@@ -198,6 +224,7 @@ def _build_diagnostic_digest(
         },
         "optimizer_version": opt_state.get("version"),
         "optimizer_updated_at": opt_state.get("updated_at"),
+        "optimizer_history_recent": opt_hist_recent,
         "autopilot_summary": {
             "open_lots": len(ap_acc.get("open_lots") or []),
             "closed_trades_recent": len(closed),
@@ -206,8 +233,10 @@ def _build_diagnostic_digest(
             "cash": round(float(ap_acc.get("cash") or 0.0), 2),
             "t7_lock_blocks": int(ap_acc.get("t7_lock_blocks") or 0),
         },
+        "real_desk_summary": realdesk_digest,
         "ai_committee_opinions_count": committee_st.get("total_opinions", 0),
         "ai_committee_by_source": committee_st.get("by_source", {}),
+        "ai_committee_accuracy_pk": committee_st.get("accuracy_pk", {}),
     }
 
 
@@ -412,6 +441,20 @@ def run_monthly_ai_training(
         )
         record["applied"] = True
 
+    # 可选：若已配置 Webhook，自动推送月度诊断与回测结果
+    try:
+        from .real_desk import get_webhook_status, send_webhook_alert
+
+        if get_webhook_status().get("configured"):
+            send_webhook_alert(
+                f"月度多 AI 策略训练报告 ({record['date']})",
+                f"触发：{trigger_source}\n{gate_reason}\n"
+                f"权重：{prev_weights} → {consensus_weights}\n"
+                f"已自动应用：{'是' if record['applied'] else '否'}",
+            )
+    except Exception:
+        pass
+
     return record
 
 
@@ -421,8 +464,9 @@ def apply_monthly_proposal(
     state_path: Path = DEFAULT_STATE_FILE,
     history_path: Path = DEFAULT_HISTORY_FILE,
     train_state_path: Path = DEFAULT_TRAIN_STATE_FILE,
+    autopilot_path: Path = DEFAULT_AUTOPILOT_FILE,
 ) -> dict[str, Any]:
-    """应用指定月度 AI 提案的 direction_weights，并保留上一版备份供一键回滚。"""
+    """应用指定月度 AI 提案的 direction_weights 与白名单策略阈值，并保留完整备份供一键回滚。"""
     history = _load_history(history_path, limit=50)
     target = next((r for r in history if r.get("run_id") == run_id), None)
     if not target:
@@ -440,20 +484,47 @@ def apply_monthly_proposal(
     opt_state["updated_at"] = _now_iso()
     save_model_state(opt_state, state_path)
 
+    # 同步更新模拟托管账户的白名单策略阈值（保留备份供回滚）
+    prev_ap_params: dict[str, Any] = {}
+    cand_params = target.get("consensus_params") or {}
+    if autopilot_path.exists() and isinstance(cand_params, dict):
+        try:
+            ap_acc = load_autopilot_account(autopilot_path)
+            cfg_d = ap_acc.setdefault("config", {})
+            for pk in ("buy_threshold", "take_profit_pct", "stop_loss_pct"):
+                if pk in cand_params:
+                    prev_ap_params[pk] = cfg_d.get(pk)
+                    lo, hi = _PARAM_BOUNDS[pk]
+                    cfg_d[pk] = round(_clamp(float(cand_params[pk]), lo, hi), 4)
+            from .ai_autopilot import save_autopilot_account
+
+            save_autopilot_account(ap_acc, autopilot_path)
+        except Exception:
+            prev_ap_params = {}
+
     st = _load_train_state(train_state_path)
     st["previous_weights_backup"] = prev_backup
+    st["previous_autopilot_params_backup"] = prev_ap_params
     st["last_applied_run_id"] = run_id
     st["last_applied_at"] = _now_iso()
     _save_train_state(st, train_state_path)
-    return {"ok": True, "run_id": run_id, "applied_weights": new_weights, "backup_weights": prev_backup}
+    return {
+        "ok": True,
+        "run_id": run_id,
+        "applied_weights": new_weights,
+        "applied_params": cand_params,
+        "backup_weights": prev_backup,
+        "backup_params": prev_ap_params,
+    }
 
 
 def rollback_monthly_proposal(
     *,
     state_path: Path = DEFAULT_STATE_FILE,
     train_state_path: Path = DEFAULT_TRAIN_STATE_FILE,
+    autopilot_path: Path = DEFAULT_AUTOPILOT_FILE,
 ) -> dict[str, Any]:
-    """一键回滚到上一次月度 AI 调参前的方向权重。"""
+    """一键回滚到上一次月度 AI 调参前的方向权重与策略阈值。"""
     st = _load_train_state(train_state_path)
     backup = st.get("previous_weights_backup")
     if not isinstance(backup, dict):
@@ -464,10 +535,26 @@ def rollback_monthly_proposal(
     bucket["rolled_back_at"] = _now_iso()
     opt_state["updated_at"] = _now_iso()
     save_model_state(opt_state, state_path)
+
+    prev_params = st.get("previous_autopilot_params_backup")
+    if isinstance(prev_params, dict) and prev_params and autopilot_path.exists():
+        try:
+            ap_acc = load_autopilot_account(autopilot_path)
+            cfg_d = ap_acc.setdefault("config", {})
+            for pk, pv in prev_params.items():
+                if pv is not None:
+                    cfg_d[pk] = pv
+            from .ai_autopilot import save_autopilot_account
+
+            save_autopilot_account(ap_acc, autopilot_path)
+        except Exception:
+            pass
+
     st["last_applied_run_id"] = None
     st["previous_weights_backup"] = None
+    st["previous_autopilot_params_backup"] = None
     _save_train_state(st, train_state_path)
-    return {"ok": True, "restored_weights": backup}
+    return {"ok": True, "restored_weights": backup, "restored_params": prev_params}
 
 
 def get_monthly_training_status(

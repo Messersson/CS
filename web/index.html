@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.39.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.40.0" />
   </head>
   <body>
     <!-- SkinPan 风格简洁顶部导航栏（56px） -->
@@ -640,6 +640,24 @@
               </thead>
               <tbody id="pmLeaderboardBody"><tr><td colspan="9" class="table-empty">点击「运行样本外 PK 基准」执行全市场真实数据对比</td></tr></tbody>
             </table>
+          </div>
+          <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">
+            <div class="card-head" style="margin-bottom:6px">
+              <h4 style="margin:0;font-size:13px">LightGBM 跨周期 × 头部集中度实测（7 / 14 / 21 / 30 天 · BUFF 2.5% vs 悠悠 2.0%）</h4>
+              <span class="card-sub" id="pmSweepMeta">寻找扣费净收益转正的最佳持有期与持仓数</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>周期</th><th class="is-num">Rank IC</th><th class="is-num">ICIR</th><th class="is-num">AUC</th>
+                    <th class="is-num">大盘均值</th><th class="is-num">Top-5 毛收益</th><th class="is-num">Top-5 净(BUFF)</th>
+                    <th class="is-num">Top-5 净(悠悠)</th><th class="is-num">Top-5 胜率</th><th class="is-num">Top-20 净(悠悠)</th>
+                  </tr>
+                </thead>
+                <tbody id="pmSweepBody"><tr><td colspan="10" class="table-empty">正在加载跨周期实测结果...</td></tr></tbody>
+              </table>
+            </div>
           </div>
         </article>
         <div class="grid-2">
@@ -1908,11 +1926,11 @@
       </div>
     </div>
 
-    <script src="/assets/js/charts.js?v=1.39.0"></script>
-    <script src="/assets/js/forecast.js?v=1.39.0"></script>
-    <script src="/assets/js/autopilot.js?v=1.39.0"></script>
-    <script src="/assets/js/realdesk.js?v=1.39.0"></script>
-    <script src="/assets/js/ai_committee.js?v=1.39.0"></script>
-    <script src="/assets/app.js?v=1.39.0"></script>
+    <script src="/assets/js/charts.js?v=1.40.0"></script>
+    <script src="/assets/js/forecast.js?v=1.40.0"></script>
+    <script src="/assets/js/autopilot.js?v=1.40.0"></script>
+    <script src="/assets/js/realdesk.js?v=1.40.0"></script>
+    <script src="/assets/js/ai_committee.js?v=1.40.0"></script>
+    <script src="/assets/app.js?v=1.40.0"></script>
   </body>
 </html>

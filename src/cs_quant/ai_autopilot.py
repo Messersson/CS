@@ -1757,6 +1757,45 @@ def step_autopilot_live(
             held_corr_items=held_corr_items,
             capacity_map=capacity_map,
         )
+        pre_ai_committee: dict[str, Any] | None = None
+        if plan_targets and is_real_data:
+            try:
+                from .ai_committee import evaluate_committee_for_decision, get_committee_settings
+
+                c_cfg = get_committee_settings()
+                if c_cfg.get("autopilot_enabled") and c_cfg.get("autopilot_mode") in ("vote_gate", "supplement"):
+                    p_ids = [t[0] for t in plan_targets]
+                    extra_pool = [iid for iid, _ in candidates[:12] if iid not in p_ids]
+                    pre_ai_committee = evaluate_committee_for_decision(
+                        p_ids,
+                        mode=str(c_cfg.get("autopilot_mode")),
+                        horizon=int(cfg.horizon),
+                        platform=str(cfg.platform),
+                        profile_ids=list(c_cfg.get("profile_ids") or []),
+                        source="autopilot_sim",
+                        extra_candidates=extra_pool,
+                        as_of_date=as_of.isoformat(),
+                    )
+                    if pre_ai_committee and pre_ai_committee.get("enabled"):
+                        veto_set = set(pre_ai_committee.get("vetoed_items") or [])
+                        if veto_set:
+                            plan_targets = [t for t in plan_targets if t[0] not in veto_set]
+                        if c_cfg.get("autopilot_mode") == "supplement":
+                            chosen_set = {t[0] for t in plan_targets}
+                            cand_map = {iid: sc for iid, sc in candidates}
+                            for nom in (pre_ai_committee.get("nominated_items") or [])[:2]:
+                                niid = str(nom.get("item_id") or "")
+                                if niid and niid not in chosen_set and niid in cand_map and niid not in veto_set:
+                                    px_n = float(buy_close_map.get(niid, 0.0))
+                                    if px_n > 0 and investable_cash >= px_n:
+                                        budget = min(investable_cash * 0.15, max(px_n, cfg.min_order_notional))
+                                        n_qty = max(1, math.floor(budget / px_n))
+                                        if n_qty * px_n <= investable_cash:
+                                            plan_targets.append((niid, cand_map[niid], n_qty * px_n, _price_tier_bucket(px_n), n_qty))
+                                            chosen_set.add(niid)
+            except Exception:
+                pre_ai_committee = None
+
         if plan_targets:
             tiers_hit: set[str] = set()
             total_units = 0
@@ -2006,9 +2045,9 @@ def step_autopilot_live(
             + f" · 现金 ¥{float(account['cash']):,.2f} · 今日已完成日度开仓配额，继续盯市风控与等待 T+7 解锁"
         )
 
-    # 可选：挂载多 AI 大模型联合投研意见（默认关闭或失败时静默降级，绝不阻塞本地决策）
-    ai_committee_res: dict[str, Any] | None = None
-    if is_real_data:
+    # 可选：挂载多 AI 大模型联合投研意见（若 vote_gate/supplement 已预计算则直接复用，绝不重复调用）
+    ai_committee_res: dict[str, Any] | None = locals().get("pre_ai_committee")
+    if ai_committee_res is None and is_real_data:
         try:
             from .ai_committee import evaluate_committee_for_decision, get_committee_settings
 
@@ -2033,17 +2072,17 @@ def step_autopilot_live(
                     extra_candidates=extra_pool,
                     as_of_date=as_of.isoformat(),
                 )
-                if ai_committee_res and ai_committee_res.get("enabled"):
-                    veto_n = len(ai_committee_res.get("vetoed_items") or [])
-                    nom_n = len(ai_committee_res.get("nominated_items") or [])
-                    op_n = len(ai_committee_res.get("opinions") or {})
-                    note += f" · 🤖 多 AI 联合研判 {op_n} 品"
-                    if veto_n:
-                        note += f"（看空警示 {veto_n} 品）"
-                    if nom_n:
-                        note += f"（AI 提名 {nom_n} 品）"
         except Exception:
             ai_committee_res = None
+    if ai_committee_res and ai_committee_res.get("enabled"):
+        veto_n = len(ai_committee_res.get("vetoed_items") or [])
+        nom_n = len(ai_committee_res.get("nominated_items") or [])
+        op_n = len(ai_committee_res.get("opinions") or {})
+        note += f" · 🤖 多 AI 联合研判 {op_n} 品"
+        if veto_n:
+            note += f"（已拦截看空 {veto_n} 品）"
+        if nom_n:
+            note += f"（AI 提名 {nom_n} 品）"
 
     decision_entry: dict[str, Any] = {
         "date": today.isoformat(),
