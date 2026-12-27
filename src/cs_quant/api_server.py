@@ -25,6 +25,12 @@ from .monthly_ai_trainer import (
     rollback_monthly_proposal,
     run_monthly_ai_training,
 )
+from .panel_ml import (
+    detect_ml_backends,
+    load_saved_benchmark,
+    predict_panel_quantiles_latest,
+    run_panel_ml_benchmark,
+)
 from .llm_providers import (
     activate_llm_profile,
     delete_llm_profile,
@@ -418,6 +424,15 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(summarize_committee_status())
             elif parsed.path == "/api/trainer/monthly/status":
                 self._send_json(get_monthly_training_status())
+            elif parsed.path == "/api/panel-ml/status":
+                self._send_json({"backends": detect_ml_backends(), "benchmark": load_saved_benchmark()})
+            elif parsed.path == "/api/panel-ml/predict":
+                params = parse_qs(query := parsed.query)
+                item = unquote(params.get("item", [""])[0]).strip()
+                hz = int(params.get("horizon", ["14"])[0])
+                if not item:
+                    raise ValueError("item parameter is required")
+                self._send_json({"prediction": predict_panel_quantiles_latest(item, horizon=hz)})
             elif parsed.path == "/api/market/report":
                 self._handle_market_report(parsed.query)
             elif parsed.path == "/api/market/overview":
@@ -864,6 +879,11 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/trainer/monthly/rollback":
                 res = rollback_monthly_proposal()
                 self._send_json({**res, "status": get_monthly_training_status()})
+            elif parsed.path == "/api/panel-ml/benchmark":
+                hz = int(body.get("horizon") or 7)
+                folds = min(5, max(2, int(body.get("n_folds") or 3)))
+                rep = run_panel_ml_benchmark(horizon=hz, n_folds=folds)
+                self._send_json({"ok": True, "benchmark": rep})
             else:
                 self._send_json({"error": "Not found"}, status=404)
         except (ValueError, KeyError, TypeError) as exc:

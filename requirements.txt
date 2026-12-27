@@ -4,6 +4,10 @@ scipy>=1.11
 pandas>=2.1
 scikit-learn>=1.4
 statsmodels>=0.14
+# True institutional GBDT ensemble (panel cross-sectional modeling + quantile bands)
+lightgbm>=4.0
+xgboost>=2.0
+catboost>=1.2
 # Required for AES-256-GCM secret vault (SteamDT / C5 keys); without it secret_store
 # silently falls back to a non-standard HMAC-CTR construction.
 cryptography>=42.0

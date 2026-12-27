@@ -9,6 +9,21 @@
 
 ---
 
+## [1.39.0] - 2026-12-27
+
+### 核心量化模型深度升级：全市场横截面 Panel GBDT 引擎（真 LightGBM · XGBoost · CatBoost）
+- **升级工业级 GBDT 依赖**（`requirements.txt`、`Dockerfile` 增加 `libgomp1`）：接入真实 **`lightgbm`**、**`xgboost`**、**`catboost`**，替代原有手写单层决策树桩代理；缺失时自动优雅回退至 `sklearn HistGradientBoosting`。
+- **新建全市场横截面多因子引擎（`src/cs_quant/panel_ml.py`）**：
+  - 将全部真实标的日线（701 品 × 365 天）拼接为统一横截面面板（**45 维严格因果因子**：多周期动量/均线偏离/回撤分位/RSI/Z-Score、威科夫微观 CLV/影线/收敛、真实小时线订单流、当日横截面大盘/板块相对强弱与百分位排名）；
+  - 预测目标对齐真实交易：**横截面超额收益** + **二分类涨跌概率** + **T+7 三重障碍胜率（Triple-Barrier）** + **LightGBM 分位数回归（P10 / P50 / P90）**；
+  - 严格 **Purged Walk-Forward**（强制隔离带 = 预测周期）样本外 PK，诚实输出 **Rank IC / ICIR / AUC / Brier / Top-20 扣费净收益（BUFF 2.5%）/ 超额 Alpha / 三重障碍胜率**。
+- **接口与前端接入**：
+  - 新增 `GET /api/panel-ml/status`、`GET /api/panel-ml/predict`、`POST /api/panel-ml/benchmark`；
+  - **`模型对比`** 页新增「全市场 Panel GBDT 样本外基准 PK」排行榜与一键评估按钮；
+  - **`行情 → 单品分析`** 图表工具条新增 **`P10/50/90`** 非对称情景带按钮与各模型投票分解条。
+
+---
+
 ## [1.38.0] - 2026-12-27
 
 ### 多 AI 投研委员会全面接入（托管/实盘/雷达/买入榜 + 月度自动训练进化）

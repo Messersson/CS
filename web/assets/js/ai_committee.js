@@ -263,4 +263,121 @@ function wireAiCommitteeEvents() {
   });
   loadAiCommitteeSettings();
   loadMonthlyTrainerStatus();
+  wirePanelMlUI();
+}
+
+async function loadPanelMlStatus() {
+  const badge = byId("pmBackendsBadge");
+  const meta = byId("pmStatusMeta");
+  const body = byId("pmLeaderboardBody");
+  if (!badge && !body) return;
+  try {
+    const d = await fetchJson("/api/panel-ml/status");
+    const bk = d.backends || {};
+    if (badge) {
+      badge.textContent = ["lightgbm", "xgboost", "catboost", "sklearn"]
+        .map((k) => `${k}: ${bk[k] ? `✓${bk[k]}` : "未装"}`)
+        .join(" · ");
+    }
+    const rep = d.benchmark;
+    if (!rep || !body) return;
+    if (meta) {
+      meta.textContent = `最新评估 ${rep.total_panel_rows?.toLocaleString() || "--"} 行 × ${rep.n_features || 45} 因子 · ${rep.n_items || "--"} 品 · H=${rep.horizon}d (purge=${rep.purge_gap_days}d) · 耗时 ${rep.elapsed_sec}s`;
+    }
+    const rows = rep.leaderboard || [];
+    const nameMap = {
+      panel_ensemble: "★ Panel GBDT 异构融合",
+      lightgbm: "LightGBM (真实)",
+      xgboost: "XGBoost (真实)",
+      catboost: "CatBoost (真实)",
+      sklearn_hgb: "sklearn HGB (旧参考)",
+      baseline_mom7: "7日动量 (朴素基线)",
+      baseline_rev30: "30日均值回归 (朴素基线)",
+    };
+    body.innerHTML = rows
+      .map((r) => {
+        const icCls = r.rank_ic > 0.02 ? "is-up" : r.rank_ic < -0.02 ? "is-down" : "";
+        const netCls = r.top20_net_ret_buff > 0 ? "is-up" : r.top20_net_ret_buff < 0 ? "is-down" : "";
+        return `
+          <tr>
+            <td><b>${escapeHtml(nameMap[r.model] || r.model)}</b></td>
+            <td class="is-num ${icCls}">${Number(r.rank_ic).toFixed(4)}</td>
+            <td class="is-num">${Number(r.icir).toFixed(3)}</td>
+            <td class="is-num">${r.auc != null ? Number(r.auc).toFixed(4) : "--"}</td>
+            <td class="is-num">${r.brier != null ? Number(r.brier).toFixed(4) : "--"}</td>
+            <td class="is-num">${signedPercent(r.top20_gross_ret)}</td>
+            <td class="is-num ${netCls}"><b>${signedPercent(r.top20_net_ret_buff)}</b></td>
+            <td class="is-num ${r.excess_vs_mkt >= 0 ? "is-up" : "is-down"}">${signedPercent(r.excess_vs_mkt)}</td>
+            <td class="is-num">${r.tb_win_rate != null ? percent(r.tb_win_rate, 1) : "--"}</td>
+          </tr>`;
+      })
+      .join("");
+  } catch (err) {
+    if (meta) meta.textContent = `加载 Panel ML 状态失败：${err.message || err}`;
+  }
+}
+
+function wirePanelMlUI() {
+  byId("pmRunBenchBtn")?.addEventListener("click", async () => {
+    const btn = byId("pmRunBenchBtn");
+    const meta = byId("pmStatusMeta");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "全市场 Walk-Forward 训练评估中...";
+    }
+    if (meta) meta.textContent = "正在构建 ~20万行横截面面板并执行 LightGBM/XGBoost/CatBoost 严格样本外 PK...";
+    try {
+      const hz = Number(byId("horizonSelect")?.value || 7);
+      const { ok, data } = await postJson("/api/panel-ml/benchmark", { horizon: hz === 3 ? 3 : 7, n_folds: 3 });
+      if (ok) {
+        setStatus("Panel GBDT 样本外基准 PK 完成");
+        await loadPanelMlStatus();
+      } else if (meta) {
+        meta.textContent = data?.error || "基准评估失败";
+      }
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "运行样本外 PK 基准";
+      }
+    }
+  });
+  byId("panelQuantBtn")?.addEventListener("click", async () => {
+    const item = byId("itemSelect")?.value;
+    if (!item) return;
+    const hz = byId("horizonSelect")?.value || "14";
+    const btn = byId("panelQuantBtn");
+    const strip = byId("panelQuantStrip");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "计算分位数中...";
+    }
+    try {
+      const d = await fetchJson(`/api/panel-ml/predict?item=${encodeURIComponent(item)}&horizon=${encodeURIComponent(hz)}`);
+      const p = d?.prediction;
+      if (!p || !strip) {
+        setStatus("Panel 分位数预测暂不可用");
+        return;
+      }
+      strip.style.display = "flex";
+      byId("pqModelsPill").textContent = `Panel GBDT (${(p.models_used || []).length})`;
+      byId("pqP10").innerHTML = `悲观 P10 <b class="is-down">${money(p.p10_price)} (${signedPercent(p.p10_ret, 1)})</b>`;
+      byId("pqP50").innerHTML = `中性 P50 <b>${money(p.p50_price)} (${signedPercent(p.p50_ret, 1)})</b>`;
+      byId("pqP90").innerHTML = `乐观 P90 <b class="is-up">${money(p.p90_price)} (${signedPercent(p.p90_ret, 1)})</b>`;
+      byId("pqProb").innerHTML = `P(UP) <b class="${p.p_up >= 0.5 ? "is-up" : "is-down"}">${percent(p.p_up, 1)}</b>`;
+      const brk = Object.entries(p.per_model_prob || {})
+        .map(([k, v]) => `${k} ${percent(v, 0)}`)
+        .join(" · ");
+      byId("pqBreakdown").textContent = brk;
+      setStatus(`Panel GBDT 分位数情景已完成（${p.as_of_date}）`);
+    } catch (err) {
+      setStatus(`分位数计算失败：${err.message || err}`);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "P10/50/90";
+      }
+    }
+  });
+  loadPanelMlStatus();
 }
