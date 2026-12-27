@@ -418,6 +418,7 @@ function renderRadarPage() {
       <td>${escapeHtml(r.confidence_tier || "--")}</td>
       <td class="is-num ${isUp ? "is-up" : "is-down"}">${percent(p, 1)}</td>
       <td><div class="prob-gauge"><i style="${barStyle}"></i></div></td>
+      <td>${typeof renderAiTrendCell === "function" ? renderAiTrendCell(r.item_id) : "--"}</td>
       <td>${escapeHtml((r.drivers || []).slice(0, 1).join(""))}</td>
     `;
     tbody.appendChild(tr);
@@ -691,8 +692,9 @@ function renderBuyTable() {
   else if (sortBy === "price_desc") rows.sort((a, b) => Number(b.c.latest_price) - Number(a.c.latest_price));
   else rows.sort((a, b) => b.m.score - a.m.score);
 
+  window._lastBuyFilteredRows = rows.map((x) => x.c);
   if (!rows.length) {
-    body.innerHTML = `<tr><td colspan="12" class="table-empty">当前筛选条件下暂无饰品（可取消「仅看建议/关注」或清空关键词）</td></tr>`;
+    body.innerHTML = `<tr><td colspan="13" class="table-empty">当前筛选条件下暂无饰品（可取消「仅看建议/关注」或清空关键词）</td></tr>`;
     return;
   }
 
@@ -717,6 +719,7 @@ function renderBuyTable() {
       <td class="is-num">${fixed(c.accumulation_score, 0)}</td>
       <td class="is-num">${percent(c.horizon_vol, 1)}</td>
       <td><span class="pill ${vCls}">${escapeHtml(m.verdict)}</span></td>
+      <td>${typeof renderAiTrendCell === "function" ? renderAiTrendCell(c.item_id) : "--"}</td>
       <td><span class="card-sub">${escapeHtml(c.driver || c.phase || "")}</span></td>
     </tr>`;
   }).join("");
@@ -1909,6 +1912,7 @@ function wireEvents() {
   });
   byId("vnpyReplayButton")?.addEventListener("click", runVnpyReplay);
   loadLlmConfig();
+  if (typeof wireAiCommitteeEvents === "function") wireAiCommitteeEvents();
 }
 
 let _lastPoolCount = 0;

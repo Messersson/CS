@@ -2006,6 +2006,45 @@ def step_autopilot_live(
             + f" · 现金 ¥{float(account['cash']):,.2f} · 今日已完成日度开仓配额，继续盯市风控与等待 T+7 解锁"
         )
 
+    # 可选：挂载多 AI 大模型联合投研意见（默认关闭或失败时静默降级，绝不阻塞本地决策）
+    ai_committee_res: dict[str, Any] | None = None
+    if is_real_data:
+        try:
+            from .ai_committee import evaluate_committee_for_decision, get_committee_settings
+
+            c_cfg = get_committee_settings()
+            if c_cfg.get("autopilot_enabled"):
+                target_items = [str(b.get("item_id")) for b in buys_today if b.get("item_id")]
+                target_items += [str(s.get("item_id")) for s in (sells_today + queued_sells) if s.get("item_id")]
+                if not target_items:
+                    target_items = [str(s.get("item_id")) for s in top_signals_note[:3] if s.get("item_id")]
+                extra_pool = [
+                    iid
+                    for iid, _ in sorted(scores.items(), key=lambda kv: float(kv[1].get("edge") or 0.0), reverse=True)[:10]
+                    if iid not in target_items
+                ]
+                ai_committee_res = evaluate_committee_for_decision(
+                    target_items,
+                    mode=str(c_cfg.get("autopilot_mode") or "advisory"),
+                    horizon=int(cfg.horizon),
+                    platform=str(cfg.platform),
+                    profile_ids=list(c_cfg.get("profile_ids") or []),
+                    source="autopilot_sim",
+                    extra_candidates=extra_pool,
+                    as_of_date=as_of.isoformat(),
+                )
+                if ai_committee_res and ai_committee_res.get("enabled"):
+                    veto_n = len(ai_committee_res.get("vetoed_items") or [])
+                    nom_n = len(ai_committee_res.get("nominated_items") or [])
+                    op_n = len(ai_committee_res.get("opinions") or {})
+                    note += f" · 🤖 多 AI 联合研判 {op_n} 品"
+                    if veto_n:
+                        note += f"（看空警示 {veto_n} 品）"
+                    if nom_n:
+                        note += f"（AI 提名 {nom_n} 品）"
+        except Exception:
+            ai_committee_res = None
+
     decision_entry: dict[str, Any] = {
         "date": today.isoformat(),
         "slot_hour": hour_slot,
@@ -2024,6 +2063,27 @@ def step_autopilot_live(
         "pending_buy_count": len(account.get("pending_buys") or []),
         "pending_sell_count": len(account.get("pending_sells") or []),
         "top_signals": top_signals_note[:4],
+        "ai_committee": (
+            {
+                "mode": ai_committee_res.get("mode"),
+                "opinions": {
+                    k: {
+                        "action": v.get("action"),
+                        "target_price": v.get("target_price"),
+                        "net_return_sell_fee_only": v.get("net_return_sell_fee_only"),
+                        "smart_money_attitude": v.get("smart_money_attitude"),
+                        "votes": v.get("votes"),
+                        "model_count": v.get("model_count"),
+                        "summary": v.get("summary"),
+                    }
+                    for k, v in (ai_committee_res.get("opinions") or {}).items()
+                },
+                "vetoed_items": ai_committee_res.get("vetoed_items") or [],
+                "nominated_items": ai_committee_res.get("nominated_items") or [],
+            }
+            if (ai_committee_res and ai_committee_res.get("enabled"))
+            else None
+        ),
         "note": note,
     }
     account["last_hourly_decision_slot"] = hour_slot

@@ -12,7 +12,19 @@ from urllib.parse import parse_qs, unquote, urlparse
 from .auto_sync import get_sync_status, start_auto_sync_worker, trigger_sync_async
 from .config import DEFAULT_DATA_FILE, DEFAULT_HORIZON, ROOT_DIR, WEB_DIR
 from .costs import DEFAULT_COST_MODEL, CostModel, describe_cost_presets, get_cost_preset, sell_fee_only_model
+from .ai_committee import (
+    get_committee_settings,
+    predict_items_committee,
+    save_committee_settings,
+    summarize_committee_status,
+)
 from .gpt_forecast import GPTForecastError, gpt_forecast_item, gpt_forecast_item_multi
+from .monthly_ai_trainer import (
+    apply_monthly_proposal,
+    get_monthly_training_status,
+    rollback_monthly_proposal,
+    run_monthly_ai_training,
+)
 from .llm_providers import (
     activate_llm_profile,
     delete_llm_profile,
@@ -400,6 +412,12 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                 self._handle_gpt_forecast(parsed.query)
             elif parsed.path == "/api/llm/config":
                 self._send_json(list_llm_config())
+            elif parsed.path == "/api/ai-committee/settings":
+                self._send_json({"settings": get_committee_settings()})
+            elif parsed.path == "/api/ai-committee/status":
+                self._send_json(summarize_committee_status())
+            elif parsed.path == "/api/trainer/monthly/status":
+                self._send_json(get_monthly_training_status())
             elif parsed.path == "/api/market/report":
                 self._handle_market_report(parsed.query)
             elif parsed.path == "/api/market/overview":
@@ -815,6 +833,37 @@ class QuantRequestHandler(BaseHTTPRequestHandler):
                     provider=str(body.get("provider") or "custom"),
                 )
                 self._send_json(res)
+            elif parsed.path == "/api/ai-committee/settings":
+                saved = save_committee_settings(body)
+                self._send_json({"ok": True, "settings": saved})
+            elif parsed.path == "/api/ai-committee/predict-batch":
+                raw_ids = body.get("item_ids") or []
+                if not isinstance(raw_ids, list):
+                    raw_ids = []
+                res = predict_items_committee(
+                    [str(x) for x in raw_ids],
+                    horizon=int(body.get("horizon") or 14),
+                    platform=str(body.get("platform") or "buff"),
+                    profile_ids=list(body.get("profile_ids") or []) or None,
+                    source=str(body.get("source") or "batch"),
+                    use_cache=bool(body.get("use_cache", True)),
+                    max_items=min(20, max(1, int(body.get("max_items") or 15))),
+                )
+                self._send_json(res)
+            elif parsed.path == "/api/trainer/monthly/run":
+                rec = run_monthly_ai_training(
+                    profile_ids=list(body.get("profile_ids") or []) or None,
+                    auto_apply=body.get("auto_apply"),
+                    trigger_source="manual",
+                )
+                self._send_json({"ok": True, "run": rec, "status": get_monthly_training_status()})
+            elif parsed.path == "/api/trainer/monthly/apply":
+                run_id = str(body.get("run_id") or "").strip()
+                res = apply_monthly_proposal(run_id)
+                self._send_json({**res, "status": get_monthly_training_status()})
+            elif parsed.path == "/api/trainer/monthly/rollback":
+                res = rollback_monthly_proposal()
+                self._send_json({**res, "status": get_monthly_training_status()})
             else:
                 self._send_json({"error": "Not found"}, status=404)
         except (ValueError, KeyError, TypeError) as exc:

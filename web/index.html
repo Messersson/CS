@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CS QUANT PRO · 饰品量化交易终端</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=1.37.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.38.0" />
   </head>
   <body>
     <!-- SkinPan 风格简洁顶部导航栏（56px） -->
@@ -379,6 +379,7 @@
                 <option value="knife">仅刀具</option>
                 <option value="case">仅武器箱</option>
               </select>
+              <button id="radarAiTopBtn" class="btn ai-predict-btn" style="height:32px;padding:0 11px;font-size:12px" type="button" title="调用已勾选的多 AI 大模型预测当前列表 Top 10 趋势（带 6h 缓存）">✦ AI 预测 Top 10</button>
               <button id="radarScanBtn" class="btn btn-primary" type="button">开始扫描</button>
             </div>
           </div>
@@ -419,11 +420,12 @@
                   <th>置信等级</th>
                   <th class="is-num">P(涨)</th>
                   <th>概率标尺 (0%—50%—100%)</th>
+                  <th>AI 趋势</th>
                   <th>核心驱动因子</th>
                 </tr>
               </thead>
               <tbody id="radarRows">
-                <tr><td colspan="7" class="table-empty">点击「开始扫描」获取最新方向概率与置信度分级</td></tr>
+                <tr><td colspan="8" class="table-empty">点击「开始扫描」获取最新方向概率与置信度分级</td></tr>
               </tbody>
             </table>
           </div>
@@ -486,7 +488,10 @@
               <h3>买入推荐榜</h3>
               <span class="card-sub" id="buySummary">默认仅扣平台卖出费（场内滚存）；可切换对比含提现与保守吃单口径</span>
             </div>
-            <button id="buyRefreshBtn" class="btn btn-primary" type="button">刷新榜单</button>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <button id="buyAiTopBtn" class="btn ai-predict-btn" style="height:32px;padding:0 11px;font-size:12px" type="button" title="调用已勾选的多 AI 大模型预测当前榜单 Top 10 趋势（带 6h 缓存）">✦ AI 预测 Top 10</button>
+              <button id="buyRefreshBtn" class="btn btn-primary" type="button">刷新榜单</button>
+            </div>
           </div>
           <div class="toolbar-row" style="margin-bottom:12px">
             <label><span>预测周期</span>
@@ -571,10 +576,11 @@
                   <th class="is-num">威科夫承接</th>
                   <th class="is-num">周期波动</th>
                   <th>结论</th>
+                  <th>AI 趋势</th>
                   <th>主驱动理由</th>
                 </tr>
               </thead>
-              <tbody id="buyList"><tr><td colspan="12" class="table-empty">正在计算全部真实饰品的买入推荐值...</td></tr></tbody>
+              <tbody id="buyList"><tr><td colspan="13" class="table-empty">正在计算全部真实饰品的买入推荐值...</td></tr></tbody>
             </table>
           </div>
           <div class="card-head">
@@ -843,6 +849,18 @@
               <button id="apMarkLiveBtn" class="btn btn-ghost" type="button">更新净值</button>
               <button id="apResetLiveBtn" class="btn btn-ghost" type="button">重置账户</button>
             </div>
+          </div>
+          <div class="ai-comm-bar">
+            <label class="inline-check" style="font-weight:600;color:var(--ink)">
+              <input id="apAiToggle" type="checkbox" />
+              <span>🤖 多 AI 联合意见</span>
+            </label>
+            <select id="apAiMode" class="ctrl-select" style="height:26px;font-size:11.5px" title="多 AI 参与模拟托管决策的方式">
+              <option value="advisory">仅附带建议（最稳妥）</option>
+              <option value="vote_gate">联合投票把关（≥50%看空警示）</option>
+              <option value="supplement">联合把关 + AI 补充选品提名</option>
+            </select>
+            <span class="card-sub">开启后每次决策并发调用「单品分析 → AI 模型」中勾选的大模型并留档供月度训练</span>
           </div>
 
           <div class="subtab-bar" role="tablist" aria-label="AI 托管视图切换" style="margin:2px 0 12px">
@@ -1240,6 +1258,18 @@
               <button id="rdGenerateBtn" class="btn btn-primary" type="button">生成指令</button>
             </div>
           </div>
+          <div class="ai-comm-bar">
+            <label class="inline-check" style="font-weight:600;color:var(--ink)">
+              <input id="rdAiToggle" type="checkbox" />
+              <span>🤖 多 AI 联合意见</span>
+            </label>
+            <select id="rdAiMode" class="ctrl-select" style="height:26px;font-size:11.5px" title="多 AI 参与实盘建议单的方式（严格仅作人工确认参考）">
+              <option value="advisory">仅附带建议（人工确认）</option>
+              <option value="vote_gate">联合投票把关（≥50%看空警示）</option>
+              <option value="supplement">联合把关 + AI 补充选品提示</option>
+            </select>
+            <span class="card-sub">仅附加 AI 趋势、风险提示与投票比例，绝不自动操作真实资金</span>
+          </div>
 
           <div id="rdMessage" class="alert-banner" style="display:none;margin-bottom:12px"></div>
 
@@ -1608,6 +1638,34 @@
             </table>
           </div>
         </article>
+
+        <article class="card" style="margin-top:12px">
+          <div class="card-head">
+            <div>
+              <h3>月度多 AI 协助训练与策略进化（每 30 天自动执行）</h3>
+              <span class="card-sub" id="mtStatusMeta">正在加载月度训练状态...</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <label class="inline-check" style="font-size:11.5px">
+                <input id="mtAutoApplyToggle" type="checkbox" />
+                <span>通过回测闸门后自动生效</span>
+              </label>
+              <button id="mtRollbackBtn" class="btn btn-ghost" type="button" disabled>一键回滚</button>
+              <button id="mtRunNowBtn" class="btn ai-predict-btn" type="button">立即跑一次月度诊断</button>
+            </div>
+          </div>
+          <div class="card-sub" style="margin-bottom:8px">当前生效方向权重：<b class="mono" id="mtActiveWeights">--</b>（仅白名单数值微调，单月步长 ≤ ±15%，须通过 T+7 样本外回测体检）</div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>日期</th><th>触发方式</th><th>建议权重 (LR/HGB/ET)</th><th class="is-num">回测收益 (基线→提案)</th><th>闸门状态</th><th>诊断摘要</th><th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="mtHistoryBody"><tr><td colspan="7" class="table-empty">暂无月度 AI 训练记录</td></tr></tbody>
+            </table>
+          </div>
+        </article>
       </section>
 
       <!-- ==================== 9. AI 设置（精简：专注多模型服务商管理） ==================== -->
@@ -1817,10 +1875,11 @@
       </div>
     </div>
 
-    <script src="/assets/js/charts.js?v=1.37.0-r2"></script>
-    <script src="/assets/js/forecast.js?v=1.37.0"></script>
-    <script src="/assets/js/autopilot.js?v=1.37.0"></script>
-    <script src="/assets/js/realdesk.js?v=1.37.0"></script>
-    <script src="/assets/app.js?v=1.37.0"></script>
+    <script src="/assets/js/charts.js?v=1.38.0"></script>
+    <script src="/assets/js/forecast.js?v=1.38.0"></script>
+    <script src="/assets/js/autopilot.js?v=1.38.0"></script>
+    <script src="/assets/js/realdesk.js?v=1.38.0"></script>
+    <script src="/assets/js/ai_committee.js?v=1.38.0"></script>
+    <script src="/assets/app.js?v=1.38.0"></script>
   </body>
 </html>

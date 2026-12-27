@@ -443,6 +443,14 @@ function renderAutopilot(ap, mode = "sim") {
         const whenTxt = entry.slot_hour || entry.date || "--";
         const srcBadge = entry.trigger_source === "hourly_auto" ? `<span class="pill" style="font-size:10px;padding:1px 6px">每小时自动</span>` : "";
         const [dtLbl, dtCls] = decTypeLabel[entry.decision_type] || ["决策记录", "pill-warn"];
+        const aiComm = entry.ai_committee;
+        const aiChips = aiComm && aiComm.opinions
+          ? Object.entries(aiComm.opinions).slice(0, 3).map(([iid, op]) => {
+              const vt = op.votes || {};
+              const veto = (aiComm.vetoed_items || []).includes(iid) ? " ⚠" : "";
+              return `<span class="pill ${op.action === "BUY" ? "pill-up" : op.action === "SELL" ? "pill-live" : "pill-warn"}" style="font-size:10px;padding:1px 6px" title="${escapeHtml(op.summary || "")}">🤖 ${escapeHtml(itemName(iid))} ${escapeHtml(op.action || "HOLD")} (${vt.BUY || 0}买/${vt.SELL || 0}卖)${veto}</span>`;
+            }).join(" ")
+          : "";
         return `<div class="ap-log-item">
           <div class="ap-log-head">
             <strong style="display:flex;align-items:center;gap:6px">${escapeHtml(whenTxt)} <span class="pill ${dtCls}" style="font-size:10px;padding:1px 6px">${dtLbl}</span> ${srcBadge}</strong>
@@ -450,6 +458,7 @@ function renderAutopilot(ap, mode = "sim") {
           </div>
           <div class="card-sub" style="color:var(--ink-2)">${escapeHtml(entry.note || "")}</div>
           ${(buyTags || sellTags) ? `<div class="ap-log-tags">${buyTags}${sellTags}</div>` : ""}
+          ${aiChips ? `<div class="ap-log-tags" style="margin-top:4px">${aiChips}</div>` : ""}
           ${sigText ? `<div class="card-sub">Top 信号：${escapeHtml(sigText)}</div>` : ""}
         </div>`;
       }).join("")

@@ -1055,6 +1055,14 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
             except Exception:
                 pass
 
+            # 每 30 天（每月 1 次）自动运行多 AI 协助训练诊断与白名单参数体检
+            try:
+                from .monthly_ai_trainer import maybe_run_monthly_ai_training
+
+                maybe_run_monthly_ai_training()
+            except Exception:
+                pass
+
             # 每 30 分钟批量刷新持仓与核心流动标的的多平台实时报价并归档价差历史（1 次 batch 请求）
             try:
                 from .platform_compare import fetch_batch_platform_quotes

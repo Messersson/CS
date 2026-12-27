@@ -1242,6 +1242,46 @@ def generate_real_tickets(
             )
 
     if new_tickets:
+        # 可选：为新生成的实盘建议单附加多 AI 联合趋势与风险意见（严格仅作人工确认参考）
+        if is_real_env:
+            try:
+                from .ai_committee import evaluate_committee_for_decision, get_committee_settings
+
+                c_cfg = get_committee_settings()
+                if c_cfg.get("realdesk_enabled"):
+                    t_ids = [t["item_id"] for t in new_tickets if t.get("item_id")]
+                    c_res = evaluate_committee_for_decision(
+                        t_ids,
+                        mode=str(c_cfg.get("realdesk_mode") or "advisory"),
+                        horizon=7,
+                        platform="buff",
+                        profile_ids=list(c_cfg.get("profile_ids") or []),
+                        source="real_desk",
+                        as_of_date=today.isoformat(),
+                    )
+                    ops = c_res.get("opinions") or {}
+                    vetoed = set(c_res.get("vetoed_items") or [])
+                    for t in new_tickets:
+                        op = ops.get(t["item_id"])
+                        if op:
+                            t["ai_opinion"] = {
+                                "action": op.get("action"),
+                                "target_price": op.get("target_price"),
+                                "expected_return": op.get("expected_return"),
+                                "net_return_sell_fee_only": op.get("net_return_sell_fee_only"),
+                                "smart_money_attitude": op.get("smart_money_attitude"),
+                                "votes": op.get("votes"),
+                                "model_count": op.get("model_count"),
+                                "summary": op.get("summary"),
+                                "buy_advice": op.get("buy_advice"),
+                                "vetoed": t["item_id"] in vetoed,
+                            }
+                            v_txt = f" · AI {op.get('action')} ({(op.get('votes') or {}).get('BUY', 0)}买/{(op.get('votes') or {}).get('SELL', 0)}卖)"
+                            if t["item_id"] in vetoed:
+                                v_txt += " ⚠看空警示"
+                            t["reason"] = f"{t.get('reason', '')}{v_txt}"
+            except Exception:
+                pass
         acc.setdefault("tickets", []).extend(new_tickets)
         save_real_accounts(acc, path)
         if is_real_env and get_webhook_status().get("configured"):
