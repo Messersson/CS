@@ -526,6 +526,7 @@ def _execute_sell_lot(
         "item_id": lot["item_id"],
         "entry_date": lot["entry_date"],
         "exit_date": sell_date.isoformat(),
+        "prediction_id": (lot.get('entry_analysis') or {}).get('prediction_id'),
         "unlock_date": lot["unlock_date"],
         "hold_days": hold_days,
         "qty": round(qty, 4),

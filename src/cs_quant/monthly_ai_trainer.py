@@ -23,7 +23,9 @@ import json
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, datetime, timezone
+from dataclasses import asdict
+from datetime import date, datetime, timezone, timedelta
+import math
 from pathlib import Path
 from typing import Any
 
@@ -173,6 +175,29 @@ def _append_history(entry: dict[str, Any], path: Path = DEFAULT_HISTORY_FILE) ->
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
+def _recent(rows, field, today=None):
+    today = today or date.today()
+    result = []
+    for row in rows:
+        try:
+            d = date.fromisoformat(str(row.get(field, ''))[:10])
+        except ValueError:
+            continue
+        if 0 <= (today-d).days < 30:
+            result.append(row)
+    return result
+
+
+def _gate(base, candidate, dd_limit):
+    try:
+        b, c = float(base['total_return']), float(candidate['total_return'])
+        dd, old_dd = abs(float(candidate['max_drawdown'])), abs(float(base['max_drawdown']))
+        return (all(math.isfinite(x) for x in (b,c,dd,old_dd)) and c > max(0.,b)
+                and int(candidate['trade_count']) >= 5 and dd <= min(dd_limit, old_dd+.01))
+    except (TypeError, KeyError, ValueError, OverflowError):
+        return False
+
+
 def _build_diagnostic_digest(
     *,
     state_path: Path = DEFAULT_STATE_FILE,
@@ -183,9 +208,13 @@ def _build_diagnostic_digest(
     cur_weights = get_active_direction_weights(state_path=state_path)
     ap_acc = load_autopilot_account(autopilot_path)
     ap_cfg = ap_acc.get("config") or {}
-    closed = (ap_acc.get("closed_trades") or [])[-40:]
+    closed = _recent(ap_acc.get('closed_trades') or [], 'exit_date')
     wins = sum(1 for t in closed if float(t.get("net_pnl") or 0.0) > 0)
     tot_realized = sum(float(t.get("net_pnl") or 0.0) for t in closed)
+    research = ap_acc.get('research_shadow') or {}
+    today = date.today()
+    research_closed = [t for t in research.get('closed', []) if t.get('exit_date') and
+                       0 <= today.toordinal() - date.fromisoformat(t['exit_date']).toordinal() < 30]
     committee_st = summarize_committee_status()
     # 拼入 real_desk 实盘账本摘要（若存在）
     realdesk_digest: dict[str, Any] = {}
@@ -193,7 +222,7 @@ def _build_diagnostic_digest(
         from .real_desk import load_real_accounts
 
         racc = load_real_accounts()
-        fills = (racc.get("fills") or [])[-30:]
+        fills = _recent(racc.get('fills') or [], 'date')
         realdesk_digest = {
             "open_lots": len(racc.get("lots") or []),
             "recent_fills": len(fills),
@@ -213,13 +242,36 @@ def _build_diagnostic_digest(
                 opt_hist_recent.append({"version": obj.get("version"), "timestamp": obj.get("timestamp"), "reason": obj.get("reason")})
     except Exception:
         opt_hist_recent = []
+    from .model_monitor import load_direction_predictions
+    predictions = load_direction_predictions(since=today-timedelta(days=29), until=today)
+    quotes, _ = load_real_kline_dataset() if predictions else ({}, None)
+    prices = {(iid,r.date):r.price for iid,rs in quotes.items() for r in rs}
+    linked = {t.get('prediction_id') for t in (ap_acc.get('closed_trades') or [])}
+    linked.update((t.get('entry_analysis') or {}).get('prediction_id') for t in ap_acc.get('open_lots') or [])
+    linked.discard(None)
+    rec = dict(predictions=len(predictions), immature=0, missing_price=0, matched_price=0, direction_correct=0, linked_fill=0, missing_version=0)
+    for row in predictions:
+        maturity = date.fromisoformat(row['as_of']) + timedelta(days=int(row['horizon']))
+        if maturity >= today:  # today's closing price is not final yet
+            rec['immature'] += 1
+            continue
+        anchor = row.get('anchor'); px = prices.get((row['item_id'],maturity))
+        if not anchor or not px:
+            rec['missing_price'] += 1
+            continue
+        rec['matched_price'] += 1
+        rec['missing_version'] += int(not row.get('model_version'))
+        rec['direction_correct'] += int((row['p_up'] >= .5) == (px > anchor))
+        rec['linked_fill'] += int(row.get('prediction_id') in linked)
     return {
+        "prediction_reconciliation_30d": rec,
         "as_of_date": date.today().isoformat(),
         "current_direction_weights": cur_weights,
+        "account_config": asdict(AutopilotConfig(**ap_cfg).normalized()),
         "current_strategy_params": {
-            "buy_threshold": float(ap_cfg.get("buy_threshold") or 0.03),
-            "take_profit_pct": float(ap_cfg.get("take_profit_pct") or 0.12),
-            "stop_loss_pct": float(ap_cfg.get("stop_loss_pct") or 0.08),
+            "buy_threshold": float(ap_cfg.get("buy_threshold", AutopilotConfig().buy_threshold)),
+            "take_profit_pct": float(ap_cfg.get("take_profit", AutopilotConfig().take_profit)),
+            "stop_loss_pct": float(ap_cfg.get("stop_loss", AutopilotConfig().stop_loss)),
             "consensus_blend_alpha": 0.15,
         },
         "optimizer_version": opt_state.get("version"),
@@ -233,6 +285,7 @@ def _build_diagnostic_digest(
             "cash": round(float(ap_acc.get("cash") or 0.0), 2),
             "t7_lock_blocks": int(ap_acc.get("t7_lock_blocks") or 0),
         },
+        "research_shadow_30d": {"closed_proxy_samples": len(research_closed), "proxy_pnl": round(sum(float(t['net_pnl']) for t in research_closed), 2), "use": "research_only_not_main_performance"},
         "real_desk_summary": realdesk_digest,
         "ai_committee_opinions_count": committee_st.get("total_opinions", 0),
         "ai_committee_by_source": committee_st.get("by_source", {}),
@@ -249,19 +302,9 @@ def _evaluate_params_backtest(
     lookback_days: int = 60,
 ) -> dict[str, float]:
     """在真实历史面板上跑严格因果 T+7 策略回测，返回净收益 / 最大回撤 / 胜率 / 笔数。"""
-    cfg = AutopilotConfig(
-        initial_capital=10_000.0,
-        platform="buff",
-        engine="wyckoff_panel",
-        horizon=7,
-        lookback_days=lookback_days,
-        rebalance_every=3,
-        refit_every=15,
-        max_positions=6,
-        buy_threshold=buy_threshold,
-        take_profit_pct=take_profit_pct,
-        stop_loss_pct=stop_loss_pct,
-    )
+    config = asdict(AutopilotConfig(**(load_autopilot_account().get('config') or {})).normalized())
+    config.update(buy_threshold=buy_threshold, take_profit=take_profit_pct, stop_loss=stop_loss_pct)
+    cfg = AutopilotConfig(**config)
     res = run_autopilot_simulation(cfg, grouped=grouped)
     s = res.get("summary") or {}
     return {
@@ -395,7 +438,7 @@ def run_monthly_ai_training(
             )
             ret_ok = cand_bt["total_return"] >= base_bt["total_return"]
             dd_ok = cand_bt["max_drawdown"] <= base_bt["max_drawdown"] + 0.01
-            passed_gate = bool(ret_ok and dd_ok)
+            passed_gate = False  # Historical replay is diagnostic only; future data required.
             gate_reason = (
                 f"通过闸门：净收益 {base_bt['total_return']*100:+.2f}% → {cand_bt['total_return']*100:+.2f}%，"
                 f"回撤 {base_bt['max_drawdown']*100:.2f}% → {cand_bt['max_drawdown']*100:.2f}%"
@@ -412,6 +455,9 @@ def run_monthly_ai_training(
         "timestamp": _now_iso(),
         "date": date.today().isoformat(),
         "trigger_source": trigger_source,
+        "schema_version": 2,
+        "baseline_config": digest['account_config'],
+        "candidate_config": asdict(AutopilotConfig(**dict(digest['account_config'], buy_threshold=consensus_params['buy_threshold'], stop_loss=consensus_params['stop_loss_pct'], take_profit=consensus_params['take_profit_pct'])).normalized()),
         "prev_direction_weights": prev_weights,
         "consensus_direction_weights": consensus_weights,
         "base_params": base_params,
@@ -432,14 +478,15 @@ def run_monthly_ai_training(
     _append_history(record, history_path)
     _save_train_state(st, train_state_path)
 
-    if eff_auto_apply and passed_gate:
-        apply_monthly_proposal(
-            run_id,
-            state_path=state_path,
-            history_path=history_path,
-            train_state_path=train_state_path,
-        )
-        record["applied"] = True
+    if eff_auto_apply:
+        # Only a previously frozen proposal can have unseen observations today.
+        previous = next((r for r in _load_history(history_path, 50) if r.get('schema_version') == 2 and r['run_id'] != run_id and r['date'] < (date.today()-timedelta(days=30)).isoformat() and not r.get('holdout')), None)
+        if previous and previous['run_id'] != st.get('last_applied_run_id'):
+            try:
+                apply_monthly_proposal(previous['run_id'],state_path=state_path,history_path=history_path,train_state_path=train_state_path)
+                record['prior_applied_run_id'] = previous['run_id']
+            except ValueError as exc:
+                record['prior_validation_reason'] = str(exc)
 
     # 可选：若已配置 Webhook，自动推送月度诊断与回测结果
     try:
@@ -472,50 +519,43 @@ def apply_monthly_proposal(
     if not target:
         raise ValueError(f"未找到月度训练记录：{run_id}")
 
-    opt_state = load_model_state(state_path)
-    prev_backup = get_active_direction_weights(state_path=state_path)
-    new_weights = target.get("consensus_direction_weights") or DEFAULT_DIRECTION_WEIGHTS
-
-    # 同步写入 model_state.json 的 buckets.real 分桶（direction_model 实时读取该位置）
-    bucket = opt_state.setdefault("buckets", {}).setdefault("real", {})
-    bucket["direction_weights"] = dict(new_weights)
-    bucket["monthly_run_id"] = run_id
-    bucket["monthly_applied_at"] = _now_iso()
-    opt_state["updated_at"] = _now_iso()
-    save_model_state(opt_state, state_path)
-
-    # 同步更新模拟托管账户的白名单策略阈值（保留备份供回滚）
-    prev_ap_params: dict[str, Any] = {}
-    cand_params = target.get("consensus_params") or {}
-    if autopilot_path.exists() and isinstance(cand_params, dict):
-        try:
-            ap_acc = load_autopilot_account(autopilot_path)
-            cfg_d = ap_acc.setdefault("config", {})
-            for pk in ("buy_threshold", "take_profit_pct", "stop_loss_pct"):
-                if pk in cand_params:
-                    prev_ap_params[pk] = cfg_d.get(pk)
-                    lo, hi = _PARAM_BOUNDS[pk]
-                    cfg_d[pk] = round(_clamp(float(cand_params[pk]), lo, hi), 4)
-            from .ai_autopilot import save_autopilot_account
-
-            save_autopilot_account(ap_acc, autopilot_path)
-        except Exception:
-            prev_ap_params = {}
-
+    if target.get('schema_version') != 2 or not target.get('candidate_config'):
+        raise ValueError('旧提案没有冻结配置与前瞻验证，不允许应用')
+    if target.get('holdout') or _load_train_state(train_state_path).get('last_applied_run_id') == run_id:
+        raise ValueError('提案已经验收，不得重复应用；如需再次调整请冻结新提案')
+    start = date.fromisoformat(target['date']) + timedelta(days=1)
+    finish = start + timedelta(days=29)
+    if date.today() <= finish:
+        raise ValueError('冻结提案后须等待完整 30 天新行情，不允许提前应用')
+    baseline = target['baseline_config']; candidate = target['candidate_config']
+    editable = {'buy_threshold','take_profit','stop_loss'}
+    if set(candidate) != set(baseline) or any(candidate[k] != baseline[k] for k in baseline.keys()-editable):
+        raise ValueError('候选配置超出已支持的回测参数')
+    account = load_autopilot_account(autopilot_path)
+    if asdict(AutopilotConfig(**account['config']).normalized()) != baseline:
+        raise ValueError('基线配置已改变，旧提案失效')
+    grouped, _ = load_real_kline_dataset()
+    sample = {k:[r for r in rows if r.date <= finish] for k,rows in grouped.items()}
+    def evaluate(config):
+        report = run_autopilot_simulation(dict(config, lookback_days=30), grouped=sample)
+        days = [row['date'] for row in report['equity_curve']]
+        if days != [(start+timedelta(days=i)).isoformat() for i in range(30)]:
+            raise ValueError('前瞻行情缺失或回放区间不匹配')
+        s = report['summary']; return dict(total_return=s['total_return'],max_drawdown=s['max_drawdown'],trade_count=s['closed_trades'])
+    b, c = evaluate(baseline), evaluate(candidate)
+    passed = _gate(b,c,baseline['max_drawdown_limit'])
+    _append_history(dict(target, passed_gate=passed, baseline_backtest=b,candidate_backtest=c, holdout=[start.isoformat(),finish.isoformat()],gate_reason='前瞻验证通过' if passed else '前瞻验证未通过'),history_path)
+    if not passed:
+        raise ValueError('未通过前瞻收益、成交数或回撤门槛')
+    from .ai_autopilot import save_autopilot_account
     st = _load_train_state(train_state_path)
-    st["previous_weights_backup"] = prev_backup
-    st["previous_autopilot_params_backup"] = prev_ap_params
-    st["last_applied_run_id"] = run_id
-    st["last_applied_at"] = _now_iso()
-    _save_train_state(st, train_state_path)
-    return {
-        "ok": True,
-        "run_id": run_id,
-        "applied_weights": new_weights,
-        "applied_params": cand_params,
-        "backup_weights": prev_backup,
-        "backup_params": prev_ap_params,
-    }
+    st.update(previous_autopilot_params_backup={k:baseline[k] for k in editable},last_applied_run_id=run_id,last_applied_at=_now_iso(),previous_weights_backup=None, strategy_only=True)
+    account = load_autopilot_account(autopilot_path)
+    if asdict(AutopilotConfig(**account['config']).normalized()) != baseline:
+        raise ValueError('回放期间基线配置已变化')
+    account['config'].update({k:candidate[k] for k in editable}); _save_train_state(st,train_state_path); save_autopilot_account(account,autopilot_path)
+    return dict(ok=True, run_id=run_id, applied_params={k:candidate[k] for k in editable})
+
 
 
 def rollback_monthly_proposal(
@@ -526,6 +566,14 @@ def rollback_monthly_proposal(
 ) -> dict[str, Any]:
     """一键回滚到上一次月度 AI 调参前的方向权重与策略阈值。"""
     st = _load_train_state(train_state_path)
+    if st.get('strategy_only') and st.get('last_applied_run_id'):
+        params = st['previous_autopilot_params_backup']; acc = load_autopilot_account(autopilot_path)
+        acc['config'].update(params)
+        from .ai_autopilot import save_autopilot_account
+        save_autopilot_account(acc,autopilot_path)
+        st.update(strategy_only=False,last_applied_run_id=None,previous_autopilot_params_backup=None)
+        _save_train_state(st,train_state_path)
+        return dict(ok=True,restored_params=params)
     backup = st.get("previous_weights_backup")
     if not isinstance(backup, dict):
         raise ValueError("暂无可回滚的月度 AI 调参备份")
@@ -584,7 +632,7 @@ def get_monthly_training_status(
         "days_since_last": days_since,
         "days_until_next": days_until_next,
         "last_applied_run_id": st.get("last_applied_run_id"),
-        "can_rollback": isinstance(st.get("previous_weights_backup"), dict),
+        "can_rollback": bool(st.get('strategy_only') and st.get('last_applied_run_id')) or isinstance(st.get("previous_weights_backup"), dict),
         "active_direction_weights": get_active_direction_weights(state_path=state_path),
         "history": _load_history(history_path, limit=12),
     }

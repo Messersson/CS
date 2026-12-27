@@ -1337,6 +1337,36 @@ def _execute_pending_buys_live(
     return executed
 
 
+def _step_shadow(book, today, signal_as_of, scores, grouped, cm, lock_days, focus):
+    """Independent paper sampler: one unit, one lot, dated observed bars only."""
+    day = today.isoformat()
+    book.setdefault('cash', 1000.0)
+    lot = book.get('lot')
+    if lot:
+        rs = grouped.get(lot['item_id'], [])
+        if day < lot['unlock_date'] or not rs or rs[-1].date != today or not rs[-1].price > 0:
+            return
+        proceeds = float(rs[-1].price) * cm.sell_keep_ratio
+        book['cash'] += proceeds
+        book.setdefault('closed', []).append(dict(lot, exit_date=day, proceeds=proceeds, net_pnl=proceeds-lot['cost']))
+        book['lot'] = None
+    if book.get('last_entry') == day or signal_as_of >= today:
+        return
+    for iid, sc in sorted(scores.items(), key=lambda row: (-float(row[1]['edge']), row[0])):
+        rs = grouped.get(iid, [])
+        if not rs or rs[-1].date != today:
+            continue
+        px = float(rs[-1].price)
+        cost = px * cm.buy_cost_multiplier
+        if 0 < cost <= min(100., book['cash']) and item_matches_focus(iid, px, focus):
+            book['lot'] = dict(item_id=iid, signal_date=signal_as_of.isoformat(), entry_date=day,
+                               unlock_date=(today+timedelta(days=lock_days)).isoformat(), cost=cost,
+                               p_up=sc.get('p_up'), exp_ret=sc.get('exp_ret'), basis='observed_bar_proxy')
+            book['cash'] -= cost
+            book['last_entry'] = day
+            break
+
+
 def step_autopilot_live(
     *,
     grouped: dict[str, list[MarketRecord]] | None = None,
@@ -1422,6 +1452,7 @@ def step_autopilot_live(
                         "regime": sc.get("regime"),
                         "breadth_regime": sc.get("breadth_regime"),
                         "anchor_price": float(close_map.get(iid, 0.0)),
+                        "model_version": (bundle or {}).get('calibration_version') or None,
                     }
                     for iid, sc in scores.items()
                 ],
@@ -1601,9 +1632,15 @@ def step_autopilot_live(
     # 2) 生成下一交易日待成交买单（不再用当日收盘价立即成交）
     top_signals_note: list[str] = []
     note = ""
+    import hashlib
+    quote_key = hashlib.sha256(repr((as_of.isoformat(), sorted(close_map.items()))).encode()).hexdigest()
+    last_gate = account.get('last_buy_gate') or {}
+    retry_empty = (last_gate.get('date') == today.isoformat() and last_gate.get('empty')
+                   and quote_key != last_gate.get('quote_key') and not buys_today
+                   and not account.get('pending_buys'))
     already_stepped = (
         str(account.get("last_step_date") or "") == today.isoformat()
-        and not force_replan
+        and not force_replan and not retry_empty
     )
     if account.get("kill_switch_triggered"):
         note = str(account.get("kill_switch_reason") or "已触发熔断，暂停新开仓")
@@ -1616,6 +1653,8 @@ def step_autopilot_live(
             for lot in account["open_lots"]
             if str(lot.get("lot_id")) not in pending_sell_lot_ids
         }
+        pending_ids = {o.get('item_id') for o in (account.get('pending_buys') or [])}
+        held_items.update(pending_ids)
         slots_free = max(0, cfg.max_positions - len(held_items))
         cash = float(account["cash"])
         pending_budget = sum(float(o.get("budget", 0.0)) for o in (account.get("pending_buys") or []))
@@ -1842,6 +1881,7 @@ def step_autopilot_live(
                     "fee_rate": cm.fee_rate,
                     "withdraw_fee_rate": withdraw_rate,
                     "execution_timing": "live_quote_from_prior_close_signal" if is_instant else "next_bar_close",
+                    "prediction_id": f"{as_of.isoformat()}|{iid}|{cfg.horizon}|{cfg.engine}|live_autopilot",
                     "signal_as_of": signal_as_of.isoformat(),
                     "risk_scale": round(risk_scale, 3),
                     "dd_throttle_start": cfg.dd_throttle_start,
@@ -1985,8 +2025,19 @@ def step_autopilot_live(
             note = "可用资金（扣缓冲与已挂单占用后）不足以开新仓"
             if capacity_blocked:
                 note += f"；另有 {len(capacity_blocked)} 个候选受挂单深度容量约束拦截"
+        empty = not buys_today and not account.get('pending_buys')
+        account['last_buy_gate'] = dict(date=today.isoformat(), empty=empty, quote_key=quote_key,
+            scored=len(scores), threshold=len(threshold_candidates), net_positive=len(candidates),
+            capacity_blocked=len(capacity_blocked), planned=len(plan_targets), filled=len(buys_today),
+            pending=len(account.get('pending_buys') or []), reason=note)
+        note += f"；评分 {len(scores)} → 信号达标 {len(threshold_candidates)} → 扣费达标 {len(candidates)} → 计划 {len(plan_targets)}"
         if not note.startswith("已挂出") and not note.startswith("已基于已走完"):
             account["last_step_date"] = today.isoformat()
+        if is_real_data and is_instant:
+            shadow = account.setdefault('research_shadow', {})
+            _step_shadow(shadow, today, signal_as_of, scores if empty else {}, grouped, cm, lock_days, cfg.focus)
+            if shadow.get('lot'):
+                note += '；独立研究模拟仓：' + shadow['lot']['item_id']
         if queued_sells and not note.startswith("已挂出"):
             note = f"{note}；已挂出 {len(queued_sells)} 笔待成交卖单（下一交易日收盘成交）"
 

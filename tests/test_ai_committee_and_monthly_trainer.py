@@ -95,16 +95,45 @@ def test_monthly_trainer_weight_clamp_apply_and_rollback(tmp_path: Path) -> None
         },
         hist_path,
     )
-    apply_res = apply_monthly_proposal(
-        "mt_test_1",
-        state_path=state_path,
-        history_path=hist_path,
-        train_state_path=tr_state_path,
-    )
-    assert apply_res["ok"] is True
-    assert get_active_direction_weights(state_path=state_path) != prev
+    import pytest
+    with pytest.raises(ValueError, match='旧提案'):
+        apply_monthly_proposal('mt_test_1', state_path=state_path, history_path=hist_path, train_state_path=tr_state_path)
+    assert get_active_direction_weights(state_path=state_path) == prev
 
-    rb_res = rollback_monthly_proposal(state_path=state_path, train_state_path=tr_state_path)
-    assert rb_res["ok"] is True
-    restored = load_model_state(state_path)["buckets"]["real"]["direction_weights"]
-    assert restored == prev
+
+def test_frozen_apply_rollback_once(tmp_path, monkeypatch):
+    import pytest
+    from datetime import date, timedelta
+    from dataclasses import asdict
+    from cs_quant import monthly_ai_trainer as mt
+    from cs_quant.ai_autopilot import load_autopilot_account, save_autopilot_account
+    account_path = tmp_path / 'account.json'
+    history = tmp_path / 'history.jsonl'
+    state = tmp_path / 'train.json'
+    account = load_autopilot_account(account_path)
+    save_autopilot_account(account, account_path)
+    baseline = asdict(mt.AutopilotConfig(**account['config']).normalized())
+    candidate = dict(baseline, buy_threshold=.08)
+    frozen = date.today() - timedelta(days=40)
+    mt._append_history(dict(run_id='isolated',schema_version=2,date=frozen.isoformat(),baseline_config=baseline,candidate_config=candidate),history)
+    monkeypatch.setattr(mt,'load_real_kline_dataset',lambda: ({},None))
+    def simulate(cfg, grouped):
+        return {'equity_curve':[{'date':(frozen+timedelta(days=i)).isoformat()} for i in range(1,31)],'summary':{'total_return':.05 if cfg['buy_threshold']==.08 else .01,'max_drawdown':.02,'closed_trades':8}}
+    monkeypatch.setattr(mt,'run_autopilot_simulation',simulate)
+    kwargs=dict(train_state_path=state,autopilot_path=account_path)
+    mt.apply_monthly_proposal('isolated',history_path=history,**kwargs)
+    assert load_autopilot_account(account_path)['config']['buy_threshold']==.08
+    mt.rollback_monthly_proposal(**kwargs)
+    assert load_autopilot_account(account_path)['config']==account['config']
+    with pytest.raises(ValueError,match='已经验收'):
+        mt.apply_monthly_proposal('isolated',history_path=history,**kwargs)
+
+
+def test_gate_and_month_boundaries():
+    from datetime import date
+    from cs_quant.monthly_ai_trainer import _gate, _recent
+    b = dict(total_return=-.02,max_drawdown=.1,trade_count=10)
+    for r,n,dd in [(-.01,8,.1),(.1,0,.1),(.1,8,.3)]:
+        assert not _gate(b, dict(total_return=r,max_drawdown=dd,trade_count=n), .15)
+    assert _gate(b,dict(total_return=.01,max_drawdown=.1,trade_count=5),.15)
+    assert _recent([{'d':v} for v in ('2026-11-27','2026-11-28','2026-12-28')],'d',date(2026,12,27)) == [{'d':'2026-11-28'}]

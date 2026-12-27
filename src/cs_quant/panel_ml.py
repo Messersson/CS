@@ -143,6 +143,15 @@ def _roc_auc(y_true: np.ndarray, y_score: np.ndarray) -> float:
     return (sum_pos - pos * (pos + 1) / 2.0) / float(pos * neg)
 
 
+def panel_rank_score(log_return, p_up):
+    """Shared live/offline score. Inputs are absolute log return and gross-up probability."""
+    return np.expm1(log_return) + 0.08 * (np.asarray(p_up) - 0.5)
+
+
+def _mature_training_rows(label_end_dates, test_start):
+    return (label_end_dates != "") & (label_end_dates < test_start)
+
+
 def build_panel_matrix(
     grouped: dict[str, list[MarketRecord]],
     *,
@@ -160,6 +169,7 @@ def build_panel_matrix(
     # 每个标的一遍 NumPy 预计算时序特征
     rows_X: list[np.ndarray] = []
     rows_dates: list[str] = []
+    label_ends: list[str] = []
     rows_items: list[str] = []
     rows_cats: list[int] = []
     rows_fwd_ret: list[float] = []
@@ -295,6 +305,7 @@ def build_panel_matrix(
             mat[k, idx_map["twap_dev"]] = max(-0.3, min(0.3, twap_d))
 
             rows_dates.append(rec.date.isoformat())
+            label_ends.append(recs_s[i + hz].date.isoformat() if i + hz < n else "")
             rows_items.append(iid)
             rows_cats.append(cat_id)
             rows_price.append(float(c))
@@ -394,6 +405,7 @@ def build_panel_matrix(
     return {
         "X": X,
         "dates": dates_arr,
+        "label_end_dates": np.asarray(label_ends),
         "items": items_arr,
         "cats": cats_arr,
         "price": price_arr,
@@ -615,21 +627,21 @@ def run_panel_ml_benchmark(
         test_start_d = uniq_dates[t_lo]
         test_end_d = uniq_dates[t_hi - 1]
 
-        tr_m = dates < train_cutoff
+        tr_m = (dates < train_cutoff) & _mature_training_rows(panel["label_end_dates"][mask_lbl], test_start_d)
         te_m = (dates >= test_start_d) & (dates <= test_end_d)
         if tr_m.sum() < 300 or te_m.sum() < 50:
             continue
 
         out = _fit_and_predict_models(
             X[tr_m],
-            excess_ret[tr_m],
+            fwd_ret[tr_m],
             y_up[tr_m],
             X[te_m],
             backends,
             with_quantiles=False,
         )
         # 简单旧基线对照：7 日动量 & 30 日均值回归
-        all_preds_reg = dict(out["preds_reg"])
+        all_preds_reg = {k: panel_rank_score(v, out["preds_prob"][k]) for k, v in out["preds_reg"].items()}
         all_preds_reg["baseline_mom7"] = X[te_m, idx_ret7]
         all_preds_reg["baseline_rev30"] = -X[te_m, idx_dist30]
 
@@ -773,6 +785,8 @@ def predict_panel_quantiles_latest(
                 "item_id": iid,
                 "horizon": hz,
                 "last_price": round(px, 2),
+                "rank_score": float(panel_rank_score(exp_r, p_up)),
+                "interval_source": "model_quantiles" if "p10" in q else "fixed_estimate",
                 "ensemble_ret": round(float(math.expm1(exp_r)), 4),
                 "p_up": round(p_up, 4),
                 "p10_price": round(px * math.exp(p10_r), 2),
@@ -851,7 +865,7 @@ def run_panel_horizon_sweep(
             if t_lo >= len(uniq_d):
                 break
             cutoff = uniq_d[max(0, t_lo - hz)]
-            tr_m = dates < cutoff
+            tr_m = (dates < cutoff) & _mature_training_rows(panel["label_end_dates"][mask], uniq_d[t_lo])
             te_m = (dates >= uniq_d[t_lo]) & (dates <= uniq_d[t_hi - 1])
             if tr_m.sum() < 300 or te_m.sum() < 50:
                 continue
@@ -864,7 +878,7 @@ def run_panel_horizon_sweep(
                     subsample=0.8, colsample_bytree=0.8, min_child_samples=40,
                     reg_alpha=1.0, reg_lambda=2.0, n_jobs=-1, random_state=42, verbose=-1,
                 )
-                reg.fit(X[tr_m], excess_ret[tr_m])
+                reg.fit(X[tr_m], fwd_ret[tr_m])
                 preg = reg.predict(X[te_m])
                 clf = lgb.LGBMClassifier(
                     n_estimators=220, learning_rate=0.04, num_leaves=31,
@@ -877,14 +891,13 @@ def run_panel_horizon_sweep(
                 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 
                 reg = HistGradientBoostingRegressor(max_iter=180, learning_rate=0.05, max_depth=5, random_state=42)
-                reg.fit(X[tr_m], excess_ret[tr_m])
+                reg.fit(X[tr_m], fwd_ret[tr_m])
                 preg = reg.predict(X[te_m])
                 clf = HistGradientBoostingClassifier(max_iter=180, learning_rate=0.05, max_depth=5, random_state=42)
                 clf.fit(X[tr_m], y_up[tr_m])
                 pprob = clf.predict_proba(X[te_m])[:, 1]
 
-            # 综合排序得分：超额预期 × 0.5 + 校准概率偏离 × 0.5
-            score = preg + 0.08 * (pprob - 0.5)
+            score = panel_rank_score(preg, pprob)
             te_d = dates[te_m]
             te_f = fwd_ret[te_m]
             te_t = y_tb[te_m]
@@ -962,7 +975,7 @@ def get_panel_ranking_latest(
         pred_map = hit[1] if hit else {}
     rows = sorted(
         pred_map.values(),
-        key=lambda r: (float(r.get("ensemble_ret") or 0.0) + 0.08 * (float(r.get("p_up") or 0.5) - 0.5)),
+        key=lambda r: r["rank_score"],
         reverse=True,
     )
     return rows[: max(1, int(limit))]

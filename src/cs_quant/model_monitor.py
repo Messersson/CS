@@ -183,6 +183,9 @@ def record_direction_predictions(
             continue
         rec: dict[str, Any] = {
             "as_of": as_of_iso,
+            "prediction_id": key,
+            "model_version": raw.get('model_version'),
+            "maturity_date": (as_of + timedelta(days=h)).isoformat(),
             "item_id": iid,
             "horizon": h,
             "engine": eng,
