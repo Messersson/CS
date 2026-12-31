@@ -1,4 +1,4 @@
-"""Curve v2 新一代单品分析图模型单元测试。"""
+"""Curve v2 精英单品分析图模型单元测试。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ from cs_quant.data import MarketRecord
 from cs_quant.models.curve_v2 import (
     AlphaV3CurveForecaster,
     AnalogP50Forecaster,
-    HuberDirectForecaster,
+    EliteBlendForecaster,
+    QuantileDirectL1Forecaster,
 )
 
 
@@ -39,10 +40,10 @@ def _mk_records(n: int = 160, seed: int = 7) -> list[MarketRecord]:
     return out
 
 
-def test_analog_p50_and_huber_direct_produce_finite_bounded_paths() -> None:
+def test_elite_single_item_models_produce_finite_bounded_paths() -> None:
     recs = _mk_records(160)
     anchor = recs[-1].price
-    for cls in (AnalogP50Forecaster, HuberDirectForecaster):
+    for cls in (AnalogP50Forecaster, QuantileDirectL1Forecaster, EliteBlendForecaster):
         mdl = cls().fit(recs)
         pts = mdl.predict(14)
         assert len(pts) == 14

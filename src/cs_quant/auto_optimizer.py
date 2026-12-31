@@ -712,10 +712,10 @@ def backfill_ledger_from_records(
     model_ids: tuple[str, ...] = (
         "naive",
         "wyckoff_panel",
+        "elite_blend",
         "analog_p50",
-        "huber_direct",
+        "quantile_direct_l1",
         "direct_ridge",
-        "arima",
     ),
     horizon: int = 7,
     min_train: int = 150,

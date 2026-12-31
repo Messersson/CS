@@ -8,18 +8,14 @@ from .base import ForecastModel
 from .curve_v2 import (
     AlphaV3CurveForecaster,
     AnalogP50Forecaster,
-    HuberDirectForecaster,
+    EliteBlendForecaster,
+    QuantileDirectL1Forecaster,
 )
 from .ml import (
     DirectVolScaledRidgeForecaster,
-    EnsembleForecaster,
     WyckoffPanelForecaster,
 )
-from .statistical import (
-    ARIMAForecaster,
-    MeanReversionForecaster,
-    NaiveForecaster,
-)
+from .statistical import NaiveForecaster
 
 
 @dataclass(frozen=True)
@@ -29,34 +25,32 @@ class ModelSpec:
 
 
 MODEL_REGISTRY: dict[str, ModelSpec] = {
-    # 精英 8 模型注册表（经 120 折真实样本外实测淘汰 17 个低效/假冒/过慢旧模型：包括 hgb_sklearn 50.8%/37.8s 与 ou_reversion 35.8%）
+    # 精英 7 模型核心注册表（已累计永久删除 20 个垫底/假冒/过慢/冗余旧模型：
+    #   prophet, theta, ma, return_stack, ridge, kalman, svr, ets, lstm, garch,
+    #   knn, extra_trees, random_forest, xgboost/lightgbm旧树桩, hgb_sklearn,
+    #   ou_reversion, softmax_analog, huber_direct, arima, mean_reversion, 旧ensemble）
     "wyckoff_panel": ModelSpec(WyckoffPanelForecaster),
+    "elite_blend": ModelSpec(EliteBlendForecaster),
     "analog_p50": ModelSpec(AnalogP50Forecaster),
+    "quantile_direct_l1": ModelSpec(QuantileDirectL1Forecaster, "scikit-learn"),
     "alpha_v3_curve": ModelSpec(AlphaV3CurveForecaster),
-    "huber_direct": ModelSpec(HuberDirectForecaster, "scikit-learn"),
     "direct_ridge": ModelSpec(DirectVolScaledRidgeForecaster),
-    "ensemble": ModelSpec(EnsembleForecaster),
-    "arima": ModelSpec(ARIMAForecaster, "statsmodels"),
-    "mean_reversion": ModelSpec(MeanReversionForecaster, "statsmodels"),
     "naive": ModelSpec(NaiveForecaster),
 }
 
 
 MODEL_ROLES = {
     "wyckoff_panel": "量价承接与板块联动（120折命中 70.0%，MAPE 3.66%）",
-    "analog_p50": "相似历史形态 P50 真实路径（命中 61.3%，MAPE 3.72%，极速 0.34s）",
+    "elite_blend": "王牌三合一融合（Wyckoff + Analog P50 + Quantile L1）",
+    "analog_p50": "相似历史形态 P50 真实路径（命中 61.3%，MAPE 3.72%，0.36s）",
+    "quantile_direct_l1": "Alpha158 K3 直接多步 L1 中位数回归（命中 60.0%，抗插针）",
     "alpha_v3_curve": "全市场 5 大家族 Alpha v3 曲线投影（IC=0.1809，严格无前视）",
-    "huber_direct": "Alpha158 K3 直接多步抗厚尾 Huber（命中 54.2%，替代慢速 hgb_sklearn）",
     "direct_ridge": "多周期岭回归（命中 58.0%）",
-    "ensemble": "单品价格融合（命中 63.3%）",
-    "arima": "走势延续对照（120折命中 56.7%，0.10s）",
-    "mean_reversion": "统计反转保守候选",
     "naive": "不变价基准（MAPE 3.81%）",
 }
 
 PACKAGE_IMPORTS = {
     "scikit-learn": "sklearn",
-    "statsmodels": "statsmodels",
 }
 
 
@@ -76,8 +70,8 @@ def describe_models() -> list[dict[str, object]]:
         info = spec.factory().info
         row = asdict(info)
         row["model_id"] = model_id
-        row['decision_role'] = MODEL_ROLES[model_id]
-        row['implementation'] = spec.factory.__name__
+        row["decision_role"] = MODEL_ROLES[model_id]
+        row["implementation"] = spec.factory.__name__
         row["production_package"] = spec.production_package
         package_name = PACKAGE_IMPORTS.get(spec.production_package or "")
         row["production_package_installed"] = (

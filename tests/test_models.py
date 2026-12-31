@@ -24,7 +24,7 @@ class ModelSmokeTests(unittest.TestCase):
                 self.assertTrue(all(price > 0 for price in predictions))
 
     def test_forecast_points_include_bands(self):
-        model = create_model("ensemble").fit(self.records)
+        model = create_model("elite_blend").fit(self.records)
         points = model.to_points(model.predict(5))
         self.assertEqual(len(points), 5)
         for point in points:
@@ -60,22 +60,13 @@ class NoCollapseRegressionTests(unittest.TestCase):
                 self._assert_reasonable(model_id)
 
     def test_long_horizon_stays_bounded(self):
-        for model_id in ("analog_p50", "huber_direct", "alpha_v3_curve", "ensemble", "direct_ridge"):
+        for model_id in ("analog_p50", "quantile_direct_l1", "alpha_v3_curve", "elite_blend", "direct_ridge"):
             with self.subTest(model_id=model_id):
                 self._assert_reasonable(model_id, horizon=60)
 
-    def test_mean_reversion_is_conservative_on_random_walk(self):
-        """样例数据现在是干净随机漫步，AR(1) 必须拒绝启用，不能硬拟合。"""
-        model = create_model("mean_reversion").fit(self.records)
-        if abs(model.t_stat) < 2.58:
-            self.assertFalse(model.enabled)
-            path = model.predict(10)
-            # 未启用时应退化为平坦随机漫步
-            self.assertTrue(all(abs(value / self.anchor - 1) < 0.02 for value in path))
-
-    def test_ensemble_path_is_stable(self):
-        """集成不能因为成员分歧把路径推到荒谬位置。"""
-        model = create_model("ensemble").fit(self.records)
+    def test_elite_blend_path_is_stable(self):
+        """王牌融合不能因为成员分歧把路径推到荒谬位置。"""
+        model = create_model("elite_blend").fit(self.records)
         path = model.predict(30)
         sigma = model.recent_volatility()
         for previous, current in zip(path, path[1:]):

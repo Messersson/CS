@@ -40,7 +40,7 @@ class VnpyBridgeTests(unittest.TestCase):
             data_file=self.path,
             limit=30,
             horizon=5,
-            models=["arima", "direct_ridge"],
+            models=["analog_p50", "direct_ridge"],
         )
         event_types = {event["type"] for event in payload["snapshot"]}
 
