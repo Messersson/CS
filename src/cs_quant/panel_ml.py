@@ -81,6 +81,9 @@ FEATURE_NAMES = [
     "hl_range_pct",
     "squeeze_ratio",
     "body_ratio",
+    "kmid",
+    "klen",
+    "ksft",
     "active_hours",
     "intraday_rv",
     "intraday_jump",
@@ -266,6 +269,10 @@ def build_panel_matrix(
             upper_w = h - max(o, c)
             wick_diff = (lower_w - upper_w) / max(h - lo_p, 1e-6)
             body_ratio = (c - o) / max(h - lo_p, 1e-6)
+            o_safe = max(o, 1e-6)
+            kmid = max(-1.0, min(1.0, (c - o) / o_safe))
+            klen = max(0.0, min(1.5, (h - lo_p) / o_safe))
+            ksft = max(-1.5, min(1.5, (2.0 * c - h - lo_p) / o_safe))
 
             hl_ma30 = float(hl_pct[max(0, i - 29): i + 1].mean())
             sq_ratio = float(hl_pct[i] / hl_ma30) if hl_ma30 > 1e-6 else 1.0
@@ -304,6 +311,9 @@ def build_panel_matrix(
             mat[k, idx_map["hl_range_pct"]] = hl_pct[i]
             mat[k, idx_map["squeeze_ratio"]] = min(5.0, sq_ratio)
             mat[k, idx_map["body_ratio"]] = body_ratio
+            mat[k, idx_map["kmid"]] = kmid
+            mat[k, idx_map["klen"]] = klen
+            mat[k, idx_map["ksft"]] = ksft
             mat[k, idx_map["active_hours"]] = act_h
             mat[k, idx_map["intraday_rv"]] = i_rv
             mat[k, idx_map["intraday_jump"]] = i_jmp
