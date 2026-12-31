@@ -342,3 +342,133 @@ def walk_forward_coverage(
         "samples": float(total),
         "k": round(estimate_k(normalized_history, coverage), 4),
     }
+
+
+def aci_asymmetric_bounds(
+    predicted_price: float,
+    sigma: float,
+    horizon_step: int,
+    k_low: float,
+    k_high: float,
+) -> tuple[float, float]:
+    """非对称对数带宽区间：下跌侧与上涨侧使用各自经验分位倍数 ``k_low / k_high``。"""
+    if predicted_price <= 0:
+        return 0.01, max(predicted_price, 0.01)
+    scale = max(sigma, 1e-6) * sqrt(max(horizon_step, 1))
+    b_low = min(max(k_low, 0.0) * scale, 1.5)
+    b_high = min(max(k_high, 0.0) * scale, 1.5)
+    return max(0.01, predicted_price * exp(-b_low)), predicted_price * exp(b_high)
+
+
+def estimate_asymmetric_k(
+    signed_normalized_residuals: list[float],
+    alpha_low: float = 0.05,
+    alpha_high: float = 0.05,
+    prior_k: float | None = None,
+    prior_weight: int | None = None,
+) -> tuple[float, float]:
+    """从带符号归一化残差 ``log(actual/pred)/(sigma*sqrt(step))`` 估计非对称 `(k_low, k_high)`。"""
+    if prior_k is None:
+        prior_k = PRIOR_K
+    if prior_weight is None:
+        prior_weight = PRIOR_WEIGHT
+    if len(signed_normalized_residuals) < 8:
+        return float(prior_k), float(prior_k)
+
+    down_scores = sorted(max(0.0, -v) for v in signed_normalized_residuals)
+    up_scores = sorted(max(0.0, v) for v in signed_normalized_residuals)
+    q_low = max(0.3, min(_quantile(down_scores, max(0.50, 1.0 - alpha_low)), 6.0))
+    q_high = max(0.3, min(_quantile(up_scores, max(0.50, 1.0 - alpha_high)), 6.0))
+    w = len(signed_normalized_residuals) / (len(signed_normalized_residuals) + prior_weight)
+    return (
+        float(w * q_low + (1.0 - w) * prior_k),
+        float(w * q_high + (1.0 - w) * prior_k),
+    )
+
+
+def walk_forward_aci_coverage(
+    records,
+    model_id: str,
+    horizon: int = 14,
+    folds: int = 8,
+    coverage: float = DEFAULT_COVERAGE,
+    gamma: float = 0.05,
+) -> dict[str, float]:
+    """ACI（Adaptive Conformal Inference）非对称在线区间 vs 静态对称区间严格因果对比。
+
+    每折结束后仅用已观测误差更新 ``alpha_t = clip(alpha_t + gamma * (alpha_target - err_t), 0.01, 0.45)``，
+    行情突然切换（连续打穿）时自动放宽区间，长期过度保守时自动收窄宽度。
+    """
+    from .backtest import build_folds
+    from .models import create_model
+
+    ordered = sorted(records, key=lambda record: record.date)
+    pairs = build_folds(
+        ordered, horizon=horizon, folds=folds, min_train=max(150, horizon + 45)
+    )
+
+    alpha_target = max(0.02, min(0.50, 1.0 - coverage))
+    alpha_t = alpha_target
+    signed_history: list[float] = []
+
+    aci_hits = static_hits = nominal_hits = total = 0
+    aci_widths: list[float] = []
+    static_widths: list[float] = []
+
+    for train, test in pairs:
+        if len(test) < 3:
+            continue
+        try:
+            model = create_model(model_id).fit(train)
+            predictions = model.predict(len(test))
+            sigma = model.recent_volatility()
+        except Exception:
+            continue
+
+        k_static = estimate_k(signed_history, coverage)
+        k_low, k_high = estimate_asymmetric_k(
+            signed_history, alpha_low=alpha_t * 0.5, alpha_high=alpha_t * 0.5
+        )
+
+        fold_errs: list[float] = []
+        fold_res: list[float] = []
+        for step, (point, record) in enumerate(zip(predictions, test), start=1):
+            if point <= 0 or record.price <= 0:
+                continue
+            lo_s, hi_s = interval_from_band(point, k_static, sigma, step)
+            lo_a, hi_a = aci_asymmetric_bounds(point, sigma, step, k_low, k_high)
+            band_n = 1.645 * sigma * sqrt(step)
+
+            hit_a = int(lo_a <= record.price <= hi_a)
+            total += 1
+            static_hits += int(lo_s <= record.price <= hi_s)
+            aci_hits += hit_a
+            nominal_hits += int(point * exp(-band_n) <= record.price <= point * exp(band_n))
+
+            static_widths.append((hi_s - lo_s) / point)
+            aci_widths.append((hi_a - lo_a) / point)
+            fold_errs.append(float(1 - hit_a))
+            if sigma > 1e-9:
+                fold_res.append(log(record.price / point) / (sigma * sqrt(max(step, 1))))
+
+        # 折末在线更新（严格只使用本折已走完的真实误差）
+        if fold_errs:
+            fold_err_rate = sum(fold_errs) / len(fold_errs)
+            alpha_t = max(0.01, min(0.45, alpha_t + gamma * (alpha_target - fold_err_rate)))
+        signed_history.extend(fold_res)
+
+    k_low_final, k_high_final = estimate_asymmetric_k(
+        signed_history, alpha_low=alpha_t * 0.5, alpha_high=alpha_t * 0.5
+    )
+    return {
+        "target": coverage,
+        "nominal_coverage": round(nominal_hits / total, 4) if total else 0.0,
+        "static_coverage": round(static_hits / total, 4) if total else 0.0,
+        "aci_coverage": round(aci_hits / total, 4) if total else 0.0,
+        "static_avg_width": round(sum(static_widths) / len(static_widths), 4) if static_widths else 0.0,
+        "aci_avg_width": round(sum(aci_widths) / len(aci_widths), 4) if aci_widths else 0.0,
+        "final_alpha_t": round(alpha_t, 4),
+        "final_k_low": round(k_low_final, 4),
+        "final_k_high": round(k_high_final, 4),
+        "samples": float(total),
+    }
