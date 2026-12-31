@@ -4,7 +4,22 @@ from __future__ import annotations
 
 import numpy as np
 
-from cs_quant.quant_zoo import fit_predict_zoo_fold
+from cs_quant.quant_zoo import fit_predict_zoo_fold, fit_simplex_meta_weights
+
+
+def test_fit_simplex_meta_weights_identifies_signal_model() -> None:
+    rng = np.random.default_rng(5)
+    y = rng.normal(size=400)
+    preds = {
+        "good": y + 0.2 * rng.normal(size=400),
+        "noise": rng.normal(size=400),
+        "anti": -y + 0.2 * rng.normal(size=400),
+    }
+    w = fit_simplex_meta_weights(preds, y, shrink_to_equal=0.10)
+    assert abs(sum(w.values()) - 1.0) < 1e-3
+    assert all(v >= 0.0 for v in w.values())
+    assert w["good"] > 0.80
+    assert w["anti"] < 0.06
 
 
 def test_fit_predict_zoo_fold_produces_all_diverse_families() -> None:

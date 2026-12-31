@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from scipy.optimize import nnls
 from sklearn.linear_model import HuberRegressor, Ridge
 from sklearn.neural_network import MLPRegressor
 from sklearn.preprocessing import RobustScaler, SplineTransformer
@@ -404,3 +405,227 @@ def run_quant_zoo_benchmark(
         save_path.parent.mkdir(parents=True, exist_ok=True)
         save_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     return report
+
+
+ZOO_ACCOUNT_FILE = DATA_DIR / "quant_zoo_account_replay.json"
+
+
+def fit_simplex_meta_weights(
+    pred_dict: dict[str, np.ndarray],
+    y_target: np.ndarray,
+    *,
+    keys: list[str] | None = None,
+    shrink_to_equal: float = 0.20,
+) -> dict[str, float]:
+    """用非负最小二乘（NNLS）自动学习异构多族融合权重，并轻度向等权收缩防过拟合。"""
+    use_keys = [k for k in (keys or sorted(pred_dict.keys())) if k in pred_dict]
+    if not use_keys:
+        return {}
+    if len(use_keys) == 1:
+        return {use_keys[0]: 1.0}
+
+    ok = np.isfinite(y_target)
+    M = np.column_stack([np.asarray(pred_dict[k], dtype=np.float64) for k in use_keys])
+    ok &= np.all(np.isfinite(M), axis=1)
+    if ok.sum() < 50:
+        eq = 1.0 / len(use_keys)
+        return {k: round(eq, 4) for k in use_keys}
+
+    y = np.asarray(y_target[ok], dtype=np.float64)
+    y = y - float(np.mean(y))
+    w_raw, _ = nnls(M[ok], y)
+    s = float(w_raw.sum())
+    if s <= 1e-12:
+        w = np.full(len(use_keys), 1.0 / len(use_keys), dtype=np.float64)
+    else:
+        w = w_raw / s
+
+    lam = float(np.clip(shrink_to_equal, 0.0, 1.0))
+    eq_vec = np.full(len(use_keys), 1.0 / len(use_keys), dtype=np.float64)
+    w = (1.0 - lam) * w + lam * eq_vec
+    w = w / float(w.sum())
+    return {use_keys[i]: round(float(w[i]), 4) for i in range(len(use_keys))}
+
+
+def run_zoo_account_replay(
+    grouped: dict[str, list[MarketRecord]] | None = None,
+    *,
+    horizon: int = 7,
+    n_folds: int = 3,
+    save_path: Path | None = ZOO_ACCOUNT_FILE,
+) -> dict[str, Any]:
+    """用 4 大异构家族冠军（含 NNLS 元权重 + FreqAI DI 门控 + 换仓缓冲）跑真实 ¥100,000 账户回放与今日推荐。"""
+    from .fee_hurdle_trainer import replay_fee_hurdle
+    from .quant_upgrades import DissimilarityIndexGate
+
+    t0 = time.perf_counter()
+    if grouped is None:
+        grouped, _ = load_real_kline_dataset()
+    backends = detect_ml_backends()
+
+    prices: dict[str, dict[str, tuple[float, float]]] = defaultdict(dict)
+    for iid, recs in grouped.items():
+        for r in recs:
+            prices[r.date.isoformat()][iid] = (float(r.open or 0.0), float(r.price))
+
+    panel = build_panel_matrix(grouped, horizon=horizon, min_history=60, include_live_tail=True)
+    X_all, ds, ids = panel["X"], panel["dates"], panel["items"]
+    fwd, exc, y_up, lends = panel["fwd_ret"], panel["excess_ret"], panel["y_up"], panel["label_end_dates"]
+    has_lbl = panel["has_label"]
+
+    uniq_d = sorted(set(ds[has_lbl].tolist()))
+    test_start = max(int(len(uniq_d) * 0.55), horizon + 30)
+    fold_len = max(12, (len(uniq_d) - test_start) // n_folds)
+
+    base_keys = ("lgb_regclf", "lgb_lambdarank", "xgb_rank_ndcg", "cat_query_softmax", "mlp_smooth", "spline_ridge", "huber_robust")
+    # 存储逐日 (p_net_proxy, p_prob_proxy) 给 replay_fee_hurdle，同时记录 DI 分值
+    preds_super: dict[str, dict[str, tuple[float, float]]] = {}
+    preds_trio: dict[str, dict[str, tuple[float, float]]] = {}
+    preds_nnls: dict[str, dict[str, tuple[float, float]]] = {}
+    di_map: dict[str, dict[str, float]] = {}
+    di_thresholds: list[float] = []
+    # 累积历史 OOF 预测供后续折严格因果学习 NNLS 权重
+    hist_oof_preds: dict[str, list[np.ndarray]] = defaultdict(list)
+    hist_oof_y: list[np.ndarray] = []
+    nnls_weights_log: list[dict[str, float]] = []
+
+    for f in range(n_folds):
+        t_lo = test_start + f * fold_len
+        t_hi = len(uniq_d) if f == n_folds - 1 else min(len(uniq_d), t_lo + fold_len)
+        if t_lo >= len(uniq_d):
+            break
+        cutoff = uniq_d[max(0, t_lo - horizon)]
+        tr_m = has_lbl & (ds < cutoff) & _mature_training_rows(lends, uniq_d[t_lo])
+        te_m = has_lbl & (ds >= uniq_d[t_lo]) & (ds <= uniq_d[t_hi - 1])
+        if tr_m.sum() < 500 or te_m.sum() < 50:
+            continue
+
+        di_gate = DissimilarityIndexGate(threshold_quantile=0.95).fit(X_all[tr_m])
+        di_te, _ = di_gate.score(X_all[te_m])
+        di_thresholds.append(di_gate.threshold_di_)
+
+        z_map = fit_predict_zoo_fold(
+            X_all[tr_m], ds[tr_m], fwd[tr_m], exc[tr_m], y_up[tr_m],
+            X_all[te_m], ds[te_m], horizon=horizon, backends=backends, include_catboost_rank=True,
+        )
+
+        # 用前序折的严格样本外预测拟合 NNLS 元权重（第 1 折无历史 OOF 时使用平衡 4 族权重）
+        avail_keys = [k for k in base_keys if k in z_map]
+        if hist_oof_y and len(np.concatenate(hist_oof_y)) >= 500:
+            oof_dict = {k: np.concatenate(hist_oof_preds[k]) for k in avail_keys if hist_oof_preds[k]}
+            w_meta = fit_simplex_meta_weights(oof_dict, np.concatenate(hist_oof_y), keys=list(oof_dict.keys()), shrink_to_equal=0.20)
+        else:
+            w_meta = {k: round(1.0 / len(avail_keys), 4) for k in avail_keys}
+        nnls_weights_log.append(w_meta)
+        z_nnls = cross_sectional_zscore(
+            sum(w_meta.get(k, 0.0) * z_map[k] for k in avail_keys), ds[te_m]
+        )
+
+        # 记录本折 OOF 供下一折使用
+        for k in avail_keys:
+            hist_oof_preds[k].append(z_map[k])
+        hist_oof_y.append(exc[te_m])
+
+        # 把标准化 z 分数映射为保守的预期毛收益/概率代理（仅作成本门槛相对筛选对比）
+        te_d, te_i = ds[te_m], ids[te_m]
+        for target_d, arr in (
+            (preds_super, z_map.get("ens_super_diverse", z_nnls)),
+            (preds_trio, z_map.get("ens_rank_trio", z_nnls)),
+            (preds_nnls, z_nnls),
+        ):
+            for ds_v in sorted(set(te_d.tolist())):
+                dm = te_d == ds_v
+                # 以温和 1.8% / σ 映射，保证只有极端高分（z > 1.2~1.5）才能跨过 2.0% 手续费门槛
+                target_d[str(ds_v)] = {
+                    str(te_i[k]): (float(arr[k] * 0.018), float(1.0 / (1.0 + np.exp(-0.65 * arr[k]))))
+                    for k in np.where(dm)[0]
+                }
+        for ds_v in sorted(set(te_d.tolist())):
+            dm = te_d == ds_v
+            di_map[str(ds_v)] = {str(te_i[k]): float(di_te[k]) for k in np.where(dm)[0]}
+
+    avg_di = float(np.mean(di_thresholds)) if di_thresholds else 1.9
+    replay = {
+        "super_forced_top20_youpin": replay_fee_hurdle(
+            preds_super, prices, topk=20, fee=0.020, slip=0.002,
+            use_hurdle_gate=False, use_turnover_buffer=False,
+        ),
+        "super_forced_top10_youpin": replay_fee_hurdle(
+            preds_super, prices, topk=10, fee=0.020, slip=0.002,
+            use_hurdle_gate=False, use_turnover_buffer=False,
+        ),
+        "super_hurdle_buffer_di_youpin": replay_fee_hurdle(
+            preds_super, prices, topk=10, fee=0.020, slip=0.002,
+            use_hurdle_gate=True, min_prob=0.68, min_pred_net=0.022,
+            use_turnover_buffer=True, switch_buffer=0.012,
+            di_map=di_map, di_threshold=avg_di,
+        ),
+        "trio_hurdle_buffer_di_youpin": replay_fee_hurdle(
+            preds_trio, prices, topk=10, fee=0.020, slip=0.002,
+            use_hurdle_gate=True, min_prob=0.68, min_pred_net=0.022,
+            use_turnover_buffer=True, switch_buffer=0.012,
+            di_map=di_map, di_threshold=avg_di,
+        ),
+        "nnls_hurdle_buffer_di_youpin": replay_fee_hurdle(
+            preds_nnls, prices, topk=10, fee=0.020, slip=0.002,
+            use_hurdle_gate=True, min_prob=0.68, min_pred_net=0.022,
+            use_turnover_buffer=True, switch_buffer=0.012,
+            di_map=di_map, di_threshold=avg_di,
+        ),
+        "super_hurdle_buffer_di_buff": replay_fee_hurdle(
+            preds_super, prices, topk=10, fee=0.025, slip=0.002,
+            use_hurdle_gate=True, min_prob=0.70, min_pred_net=0.026,
+            use_turnover_buffer=True, switch_buffer=0.015,
+            di_map=di_map, di_threshold=avg_di,
+        ),
+    }
+
+    # 最新截至今日全量训练，生成 4 大家族冠军实时 Top-15 推荐（附 DI 异常检测）
+    latest_date = max(prices.keys())
+    live_idx_by_item: dict[str, int] = {}
+    for i in range(len(ids)):
+        live_idx_by_item[str(ids[i])] = i
+    live_items = sorted(live_idx_by_item.keys())
+    live_idxs = np.array([live_idx_by_item[k] for k in live_items], dtype=np.int64)
+    full_tr = has_lbl & (lends <= latest_date)
+
+    live_di = DissimilarityIndexGate(threshold_quantile=0.95).fit(X_all[full_tr])
+    di_live_vals, di_live_ok = live_di.score(X_all[live_idxs])
+    z_live = fit_predict_zoo_fold(
+        X_all[full_tr], ds[full_tr], fwd[full_tr], exc[full_tr], y_up[full_tr],
+        X_all[live_idxs], ds[live_idxs], horizon=horizon, backends=backends, include_catboost_rank=True,
+    )
+    final_w = nnls_weights_log[-1] if nnls_weights_log else {}
+    sup_live = z_live.get("ens_super_diverse", np.zeros(len(live_items)))
+    trio_live = z_live.get("ens_rank_trio", sup_live)
+
+    picks = []
+    for pos, iid in enumerate(live_items):
+        picks.append({
+            "item_id": iid,
+            "as_of_date": str(ds[live_idxs[pos]]),
+            "last_price": round(float(panel["price"][live_idxs[pos]]), 2),
+            "super_z": round(float(sup_live[pos]), 3),
+            "rank_trio_z": round(float(trio_live[pos]), 3),
+            "di_score": round(float(di_live_vals[pos]), 3),
+            "di_is_ood": not bool(di_live_ok[pos]),
+            "safe_candidate": bool(di_live_ok[pos] and sup_live[pos] >= 1.2),
+        })
+    picks.sort(key=lambda r: (r["safe_candidate"], r["super_z"]), reverse=True)
+
+    rep = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "elapsed_sec": round(time.perf_counter() - t0, 2),
+        "latest_market_date": latest_date,
+        "n_features": len(FEATURE_NAMES),
+        "di_gate": live_di.summary(),
+        "nnls_weights_last": final_w,
+        "account_replay": replay,
+        "live_top15": picks[:15],
+        "live_safe_count": sum(1 for r in picks if r["safe_candidate"]),
+        "live_ood_count": sum(1 for r in picks if r["di_is_ood"]),
+    }
+    if save_path is not None:
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        save_path.write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
+    return rep
