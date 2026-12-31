@@ -308,7 +308,20 @@ def _plan_diversified_buys(
             cat = str(x["cat"])
             cat_spent[cat] = cat_spent.get(cat, 0.0) + init_cost
 
-    # 分配阶段 B：将剩余可用现金按「收益 × 档位均衡系数」逐件加仓，尽可能多购入并充分利用资金
+    # 分配阶段 B：结合 HRP 层次风险平价（有收益历史时）逐件加仓，兼顾收益、低相关分散与高资金利用率
+    hrp_target_w: dict[str, float] = {}
+    if corr_map and len(selected) >= 2 and cfg.sizing_mode != "equal":
+        try:
+            from ..portfolio_hrp import _align_return_matrix, hrp_weights
+
+            sel_ids = [x["iid"] for x in selected]
+            kept_ids, ret_mat = _align_return_matrix(corr_map, sel_ids, min_obs=12)
+            if ret_mat.shape[0] >= 12 and len(kept_ids) >= 2:
+                hrp_target_w = hrp_weights(ret_mat, kept_ids, shrink=0.20, max_weight=max(0.25, float(cfg.max_single_weight)))
+        except Exception:
+            hrp_target_w = {}
+
+    total_init_spent = max(investable_cash, 1.0)
     while rem_cash > 1e-6:
         best_add = None
         best_val = -1.0
@@ -323,14 +336,20 @@ def _plan_diversified_buys(
                 continue
             if x["exec_px"] > _cat_room(x) + 1e-9:
                 continue  # 品类集中度已到上限
+            hrp_boost = 1.0
+            if hrp_target_w:
+                cur_share = (qty_map[iid] * x["exec_px"]) / total_init_spent
+                tw = float(hrp_target_w.get(iid, 1.0 / max(len(selected), 1)))
+                # 低于 HRP 目标权重的低相关标的获适度优先权，防扎堆高相关品种
+                hrp_boost = max(0.55, min(1.65, 1.0 + (tw - cur_share) * 2.5))
             if cfg.sizing_mode == "equal":
                 val = 1.0 / (qty_map[iid] + 1.0)
             elif cfg.sizing_mode == "max_return":
-                # 收益最大化同时兼顾分散：略微抑制单一已重仓档位
-                t_share = tier_spent.get(x["tier"], 0.0) / max(investable_cash, 1.0)
-                val = max(x["rank_score"], 1e-6) * (0.65 + 0.35 * max(0.0, 1.0 - t_share * 2.0)) / ((qty_map[iid] + 1.0) ** 0.35)
+                # 收益最大化同时兼顾分散：略微抑制单一已重仓档位，并叠加 HRP 风险平价系数
+                t_share = tier_spent.get(x["tier"], 0.0) / total_init_spent
+                val = max(x["rank_score"], 1e-6) * hrp_boost * (0.65 + 0.35 * max(0.0, 1.0 - t_share * 2.0)) / ((qty_map[iid] + 1.0) ** 0.35)
             else:
-                val = max(x["rank_score"], 1e-6) / ((qty_map[iid] + 1.0) ** 0.65)
+                val = max(x["rank_score"], 1e-6) * hrp_boost / ((qty_map[iid] + 1.0) ** 0.65)
             if val > best_val:
                 best_val = val
                 best_add = x

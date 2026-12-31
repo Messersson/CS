@@ -18,8 +18,10 @@ from .backtest import (
     ranking_key,
 )
 from .calibration import (
+    aci_asymmetric_bounds,
     calibrate_and_conformal_k,
     calibrate_and_conformal_k_from_samples,
+    estimate_asymmetric_k,
     interval_from_band,
     point_shrink,
 )
@@ -245,6 +247,8 @@ def _stabilize_points(
     shrink: float = 0.0,
     sigma: float = 0.02,
     k: float = 2.2,
+    k_low: float | None = None,
+    k_high: float | None = None,
 ) -> list[dict[str, object]]:
     """对模型输出做三重稳健化：收缩到基准、价格包络、经验校准区间。
 
@@ -264,7 +268,8 @@ def _stabilize_points(
 
     stabilized: list[dict[str, object]] = []
     for index, point in enumerate(points, start=1):
-        price = float(point["price"])
+        raw_price = float(point["price"])
+        price = raw_price
         clipped = False
         if shrink > 0:
             # 对数空间线性收缩到 anchor，等价于「按证据强度相信模型」。
@@ -274,8 +279,12 @@ def _stabilize_points(
         if price < envelope_lower or price > envelope_upper:
             clipped = True
             price = max(envelope_lower, min(envelope_upper, price))
-        base_lower, base_upper = interval_from_band(price, k, sigma, index)
+        if k_low is not None and k_high is not None:
+            base_lower, base_upper = aci_asymmetric_bounds(price, sigma, index, k_low, k_high)
+        else:
+            base_lower, base_upper = interval_from_band(price, k, sigma, index)
         updated = dict(point)
+        updated["raw_price"] = round(raw_price, 2)
         updated["price"] = round(price, 2)
         updated["lower"] = round(max(0.01, base_lower), 2)
         # 上界必须不小于价格本身，否则区间逻辑自相矛盾。
@@ -553,15 +562,20 @@ def forecast_item(
         opt_version,
     )
     now = monotonic()
-    if not record_ledger:
-        with _CACHE_LOCK:
-            cached = _FORECAST_CACHE.get(cache_key)
-        if cached is not None and now - cached[0] <= _FORECAST_CACHE_TTL_SECONDS:
-            payload = dict(cached[1])
-            payload["generated_at"] = datetime.now(timezone.utc).isoformat()
-            payload["cache_hit"] = True
-            payload["elapsed_ms"] = round((perf_counter() - t_start) * 1000, 1)
-            return payload
+    with _CACHE_LOCK:
+        cached = _FORECAST_CACHE.get(cache_key)
+    if cached is not None and now - cached[0] <= _FORECAST_CACHE_TTL_SECONDS:
+        payload = dict(cached[1])
+        payload["generated_at"] = datetime.now(timezone.utc).isoformat()
+        payload["cache_hit"] = True
+        payload["elapsed_ms"] = round((perf_counter() - t_start) * 1000, 1)
+        if record_ledger:
+            # 同一交易日同模型台账按日去重，命中缓存后补记也不会重复写入
+            try:
+                payload["ledger_written"] = record_forecast_run(payload)
+            except Exception:
+                payload["ledger_written"] = 0
+        return payload
 
     prices = [record.price for record in records]
     volatility = pstdev(_recent_log_returns(prices)) if len(prices) > 3 else 0.02
@@ -607,6 +621,20 @@ def forecast_item(
             k_value = max(k_value, 0.5 * k_value + 0.5 * learned_k)
             interval_method = "closed_loop+conformal"
             auto_calibrated = True
+        k_low_val: float | None = None
+        k_high_val: float | None = None
+        if oos_samples:
+            signed_norm = [
+                log(actual / pred) / (sig * sqrt(max(step, 1)))
+                for pred, actual, step, sig in oos_samples
+                if pred > 0 and actual > 0 and sig > 1e-9
+            ]
+            if len(signed_norm) >= 12:
+                kl_emp, kh_emp = estimate_asymmetric_k(signed_norm, alpha_low=0.05, alpha_high=0.05)
+                # 轻度向保形基准 k 收缩，既保留真实左偏厚尾特征又避免小样本下界过窄
+                k_low_val = round(0.65 * kl_emp + 0.35 * k_value, 4)
+                k_high_val = round(0.65 * kh_emp + 0.35 * k_value, 4)
+                interval_method = f"{interval_method}+asym"
         model_sigma = model.recent_volatility() if hasattr(model, "recent_volatility") else volatility
         points = _stabilize_points(
             records,
@@ -615,6 +643,8 @@ def forecast_item(
             shrink=shrink,
             sigma=model_sigma,
             k=k_value,
+            k_low=k_low_val,
+            k_high=k_high_val,
         )
         target_price = float(points[-1]["price"]) if points else None
         spread = (max(p["price"] for p in points) - min(p["price"] for p in points)) / max(
@@ -639,6 +669,8 @@ def forecast_item(
             "reliable": is_reliable(metrics),
             "shrink": shrink,
             "interval_k": round(k_value, 4),
+            "interval_k_low": k_low_val if k_low_val is not None else round(k_value, 4),
+            "interval_k_high": k_high_val if k_high_val is not None else round(k_value, 4),
             "interval_method": interval_method,
             "auto_calibrated": auto_calibrated,
             "_last_price": last_price,
@@ -646,6 +678,11 @@ def forecast_item(
             "_confidence": confidence,
             "layout": layout.__dict__,
             "forecast": points,
+            # 未经样本外收缩的模型原始点预测（仅供多模型对比/研究展示，不用于交易决策）
+            "raw_forecast": [
+                {"date": str(p.get("date")), "price": round(float(p.get("price") or 0.0), 2)}
+                for p in raw_points
+            ],
         }, None
 
     outputs: list[dict[str, object]] = []
@@ -811,12 +848,11 @@ def forecast_item(
             payload["ledger_written"] = record_forecast_run(payload)
         except Exception:
             payload["ledger_written"] = 0
-    if not record_ledger:
-        with _CACHE_LOCK:
-            if len(_FORECAST_CACHE) >= _FORECAST_CACHE_MAX_ITEMS:
-                oldest_key = min(_FORECAST_CACHE.items(), key=lambda kv: kv[1][0])[0]
-                _FORECAST_CACHE.pop(oldest_key, None)
-            _FORECAST_CACHE[cache_key] = (monotonic(), payload)
+    with _CACHE_LOCK:
+        if len(_FORECAST_CACHE) >= _FORECAST_CACHE_MAX_ITEMS:
+            oldest_key = min(_FORECAST_CACHE.items(), key=lambda kv: kv[1][0])[0]
+            _FORECAST_CACHE.pop(oldest_key, None)
+        _FORECAST_CACHE[cache_key] = (monotonic(), payload)
     return payload
 
 
