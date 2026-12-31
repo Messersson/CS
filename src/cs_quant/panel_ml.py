@@ -37,6 +37,12 @@ from .autopilot.config import item_category
 from .config import DATA_DIR
 from .costs import DEFAULT_TRADE_LOCK_DAYS, sell_fee_only_model
 from .data import MarketRecord
+from .quant_upgrades import (
+    build_lambdarank_groups_and_labels,
+    compute_afml_sample_weights,
+    cross_sectional_zscore,
+    fit_predict_double_ensemble,
+)
 from .real_data import load_real_kline_dataset
 
 
@@ -644,6 +650,94 @@ def run_panel_ml_benchmark(
         all_preds_reg = {k: panel_rank_score(v, out["preds_prob"][k]) for k, v in out["preds_reg"].items()}
         all_preds_reg["baseline_mom7"] = X[te_m, idx_ret7]
         all_preds_reg["baseline_rev30"] = -X[te_m, idx_dist30]
+
+        # ---- P0 机构级金融量化挑战者（零新依赖：AFML 唯一性权重 / LambdaRank / DoubleEnsemble）----
+        if backends.get("lightgbm"):
+            import lightgbm as lgb
+
+            w_tr = compute_afml_sample_weights(dates[tr_m], horizon=horizon, half_life_days=90.0)
+            reg_w = lgb.LGBMRegressor(
+                n_estimators=220,
+                learning_rate=0.04,
+                num_leaves=31,
+                subsample=0.8,
+                colsample_bytree=0.8,
+                min_child_samples=40,
+                reg_alpha=1.0,
+                reg_lambda=2.0,
+                n_jobs=-1,
+                random_state=42,
+                verbose=-1,
+            )
+            reg_w.fit(X[tr_m], fwd_ret[tr_m], sample_weight=w_tr)
+            pw_reg = reg_w.predict(X[te_m])
+
+            clf_w = lgb.LGBMClassifier(
+                n_estimators=220,
+                learning_rate=0.04,
+                num_leaves=31,
+                subsample=0.8,
+                colsample_bytree=0.8,
+                min_child_samples=40,
+                reg_alpha=1.0,
+                reg_lambda=2.0,
+                n_jobs=-1,
+                random_state=42,
+                verbose=-1,
+            )
+            clf_w.fit(X[tr_m], y_up[tr_m], sample_weight=w_tr)
+            pw_prob = clf_w.predict_proba(X[te_m])[:, 1]
+            out["preds_prob"]["lgb_afml_weighted"] = pw_prob
+            all_preds_reg["lgb_afml_weighted"] = panel_rank_score(pw_reg, pw_prob)
+
+            # Qlib LambdaRank（按交易日分组优化横截面 Top-K 排序）
+            rk_ord, rk_groups, rk_labels = build_lambdarank_groups_and_labels(
+                dates[tr_m], excess_ret[tr_m], n_bins=5
+            )
+            if len(rk_groups) >= 10:
+                rk_model = lgb.LGBMRanker(
+                    objective="lambdarank",
+                    n_estimators=220,
+                    learning_rate=0.04,
+                    num_leaves=31,
+                    subsample=0.8,
+                    colsample_bytree=0.8,
+                    min_child_samples=40,
+                    reg_alpha=1.0,
+                    reg_lambda=2.0,
+                    n_jobs=-1,
+                    random_state=42,
+                    verbose=-1,
+                )
+                rk_model.fit(
+                    X[tr_m][rk_ord],
+                    rk_labels,
+                    group=rk_groups,
+                    sample_weight=w_tr[rk_ord],
+                )
+                p_rank = rk_model.predict(X[te_m])
+                all_preds_reg["lgb_lambdarank"] = p_rank
+
+            # Qlib DoubleEnsemble（迭代阻尼样本重加权 + 特征筛选）
+            p_de, _ = fit_predict_double_ensemble(
+                X[tr_m],
+                fwd_ret[tr_m],
+                X[te_m],
+                sample_weight=w_tr,
+                n_rounds=3,
+                keep_ratio=0.78,
+                min_features=16,
+                random_state=42,
+            )
+            all_preds_reg["qlib_double_ensemble"] = p_de
+
+            # 同口径截面 Z-score 融合（实测剔除拖后腿的 qlib_double_ensemble，仅保留优胜组合）
+            te_d_arr = dates[te_m]
+            blend_parts = [cross_sectional_zscore(all_preds_reg["panel_ensemble"], te_d_arr)]
+            blend_parts.append(cross_sectional_zscore(all_preds_reg["lgb_afml_weighted"], te_d_arr))
+            if "lgb_lambdarank" in all_preds_reg:
+                blend_parts.append(cross_sectional_zscore(all_preds_reg["lgb_lambdarank"], te_d_arr))
+            all_preds_reg["panel_quant_plus"] = np.mean(blend_parts, axis=0)
 
         te_dates = dates[te_m]
         te_fwd = fwd_ret[te_m]

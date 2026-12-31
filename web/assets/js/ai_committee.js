@@ -287,6 +287,11 @@ async function loadPanelMlStatus() {
     const rows = rep.leaderboard || [];
     const nameMap = {
       panel_ensemble: "★ Panel GBDT 异构融合",
+      panel_quant_plus: "★ 机构融合 (Panel+AFML+Rank+DE)",
+      panel_ensemble: "Panel GBDT 融合 (LGB+XGB+CAT)",
+      lgb_afml_weighted: "LightGBM + AFML 唯一性权重",
+      lgb_lambdarank: "LightGBM LambdaRank (Qlib排序)",
+      qlib_double_ensemble: "Qlib DoubleEnsemble (降噪筛选)",
       lightgbm: "LightGBM (真实)",
       xgboost: "XGBoost (真实)",
       catboost: "CatBoost (真实)",
@@ -338,8 +343,66 @@ async function loadPanelMlStatus() {
         })
         .join("");
     }
+    renderFeeHurdleReport(d.fee_hurdle);
   } catch (err) {
     if (meta) meta.textContent = `加载 Panel ML 状态失败：${err.message || err}`;
+  }
+}
+
+function renderFeeHurdleReport(fh) {
+  const body = byId("fhCompareBody");
+  const meta = byId("fhStatusMeta");
+  const liveEl = byId("fhLiveMeta");
+  if (!fh || !body) return;
+  if (meta) {
+    const mat = fh.live_feedback_maturity || {};
+    meta.textContent = `数据至 ${fh.latest_market_date || "--"} · ${fh.n_features || 48} 因子（价差覆盖 ${fh.spread_coverage_live_items || "--"}）· 耗时 ${fh.elapsed_sec}s · 线上7d台账 ${mat.direction_predictions_matured || 0}/${mat.direction_predictions_total || 0} 到期（首批 ${mat.direction_earliest_due_date || "--"}）`;
+  }
+  const labels = {
+    baseline_forced_top20_buff: "旧基线 · 强买Top-20 (BUFF 2.5%)",
+    baseline_forced_top10_buff: "旧基线 · 强买Top-10 (BUFF 2.5%)",
+    hurdle_gate_only_buff: "强化 · 仅成本门槛 (BUFF 2.5%)",
+    hurdle_plus_buffer_buff: "强化 · 门槛+换仓缓冲 (BUFF 2.5%)",
+    hurdle_buffer_di_buff: "强化 · 门槛+缓冲+DI门控 (BUFF 2.5%)",
+    hurdle_plus_buffer_youpin: "★ 强化 · 门槛+缓冲 (悠悠 2.0%)",
+    hurdle_buffer_di_youpin: "★ 强化 · 门槛+缓冲+DI门控 (悠悠 2.0%)",
+    hurdle_strict_top5_youpin: "强化 · 严选Top-5+缓冲 (悠悠 2.0%)",
+    rank_hurdle_buffer_buff: "四合一 · Rank+门槛+缓冲 (BUFF 2.5%)",
+    rank_hurdle_buffer_di_buff: "★ 四合一 · Rank+门槛+缓冲+DI (BUFF 2.5%)",
+    rank_hurdle_buffer_youpin: "★ 四合一 · Rank+门槛+缓冲 (悠悠 2.0%)",
+    rank_hurdle_buffer_di_youpin: "★★ 四合一 · Rank+门槛+缓冲+DI (悠悠 2.0%)",
+    rank_relax_di_youpin: "★★ 放宽门槛 · Rank+DI+缓冲 (悠悠 2.0%)",
+  };
+  const cmp = fh.account_replay_comparison || {};
+  body.innerHTML = Object.entries(cmp)
+    .map(([k, v]) => {
+      const rCls = v.net_return > 0 ? "is-up" : v.net_return < 0 ? "is-down" : "";
+      const gCls = v.gross_pnl > 0 ? "is-up" : v.gross_pnl < 0 ? "is-down" : "";
+      return `
+        <tr>
+          <td><b>${escapeHtml(labels[k] || k)}</b></td>
+          <td class="is-num ${rCls}"><b>${signedPercent(v.net_return)}</b></td>
+          <td class="is-num is-down">${signedPercent(v.max_drawdown)}</td>
+          <td class="is-num ${gCls}">${v.gross_pnl >= 0 ? "+" : ""}¥${Number(v.gross_pnl || 0).toFixed(0)}</td>
+          <td class="is-num">¥${Number(v.fees || 0).toFixed(0)}</td>
+          <td class="is-num">${v.buys ?? 0}</td>
+          <td class="is-num">${v.held_rebalances ?? 0}</td>
+          <td class="is-num">${percent(v.avg_exposure, 1)}</td>
+          <td class="is-num">${v.win_rate != null ? percent(v.win_rate, 1) : "--"}</td>
+        </tr>`;
+    })
+    .join("");
+  if (liveEl) {
+    const passN = Number(fh.live_hurdle_pass_count || 0);
+    const oodN = fh.live_di_ood_count != null ? ` · DI异常隔离 ${fh.live_di_ood_count} 品` : "";
+    const diThr = fh.di_gate_summary?.threshold_di != null ? ` (DI≤${fh.di_gate_summary.threshold_di})` : "";
+    const tops = (fh.live_candidates_top15 || []).slice(0, 5)
+      .map((r) => {
+        const diTag = r.di_is_ood ? " [OOD]" : (r.di_score != null ? ` · DI=${r.di_score}` : "");
+        return `${itemName(r.item_id)} (${signedPercent(r.pred_net_youpin, 1)} / P=${percent(r.p_clear_fee, 0)}${diTag})`;
+      })
+      .join(" · ");
+    liveEl.textContent = `最新 ${fh.latest_market_date} 过成本门槛候选：${passN} 品${oodN}${diThr}${tops ? ` | Top 5：${tops}` : ""}`;
   }
 }
 
@@ -402,6 +465,29 @@ function wirePanelMlUI() {
       if (btn) {
         btn.disabled = false;
         btn.textContent = "P10/50/90";
+      }
+    }
+  });
+  byId("fhRunBtn")?.addEventListener("click", async () => {
+    const btn = byId("fhRunBtn");
+    const meta = byId("fhStatusMeta");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "训练回放中...";
+    }
+    if (meta) meta.textContent = "正在执行 Fee-Hurdle + Turnover Buffer 3 折 Purged Walk-Forward 强化训练...";
+    try {
+      const { ok, data } = await postJson("/api/panel-ml/fee-hurdle/run", { hurdle_net: 0.01, n_folds: 3 });
+      if (ok && data?.fee_hurdle) {
+        renderFeeHurdleReport(data.fee_hurdle);
+        setStatus("Fee-Hurdle 强化训练已完成");
+      } else if (meta) {
+        meta.textContent = data?.error || "强化训练失败";
+      }
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "重跑强化训练";
       }
     }
   });
