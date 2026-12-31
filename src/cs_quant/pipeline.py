@@ -498,7 +498,6 @@ def forecast_item(
         "wyckoff_panel",
         "direct_ridge",
         "arima",
-        "theta",
         "hgb_sklearn",
         "ensemble",
     ]

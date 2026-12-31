@@ -14,8 +14,6 @@ from .ml import (
     LightGBMStyleForecaster,
     KernelSVRForecaster,
     RandomForestForecaster,
-    ReturnStackingForecaster,
-    RidgeRegressionForecaster,
     SequenceMomentumForecaster,
     SklearnHGBForecaster,
     WyckoffPanelForecaster,
@@ -26,10 +24,7 @@ from .statistical import (
     GARCHRiskForecaster,
     KalmanTrendForecaster,
     MeanReversionForecaster,
-    MovingAverageForecaster,
     NaiveForecaster,
-    ProphetStyleForecaster,
-    ThetaForecaster,
 )
 
 
@@ -40,20 +35,16 @@ class ModelSpec:
 
 
 MODEL_REGISTRY: dict[str, ModelSpec] = {
+    # 已永久删除实测误差垫底的 5 个旧模型：prophet (11.14%), theta (10.95%), ma (9.73%), return_stack (6.27%), ridge (6.12%)
     "naive": ModelSpec(NaiveForecaster),
-    "ma": ModelSpec(MovingAverageForecaster),
     "ets": ModelSpec(ETSForecaster, "statsmodels"),
     "arima": ModelSpec(ARIMAForecaster, "statsmodels"),
-    "prophet": ModelSpec(ProphetStyleForecaster, "prophet"),
     "kalman": ModelSpec(KalmanTrendForecaster, "pykalman"),
     "garch": ModelSpec(GARCHRiskForecaster, "arch"),
-    "theta": ModelSpec(ThetaForecaster, "statsmodels"),
     "mean_reversion": ModelSpec(MeanReversionForecaster, "statsmodels"),
-    "ridge": ModelSpec(RidgeRegressionForecaster, "scikit-learn"),
     "direct_ridge": ModelSpec(DirectVolScaledRidgeForecaster),
     "wyckoff_panel": ModelSpec(WyckoffPanelForecaster),
     "hgb_sklearn": ModelSpec(SklearnHGBForecaster, "scikit-learn"),
-    "return_stack": ModelSpec(ReturnStackingForecaster, "scikit-learn"),
     "knn": ModelSpec(KNNPatternForecaster, "scikit-learn"),
     "svr": ModelSpec(KernelSVRForecaster, "scikit-learn"),
     "random_forest": ModelSpec(RandomForestForecaster, "scikit-learn"),
@@ -65,10 +56,20 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
 }
 
 
+MODEL_ROLES = {
+    'naive':'不变价基线', 'ets':'趋势候选：指数平滑',
+    'arima':'走势延续候选', 'kalman':'水平与趋势降噪',
+    'garch':'波动风险参照', 'mean_reversion':'反转候选',
+    'direct_ridge':'多周期收益候选：C 版回放', 'wyckoff_panel':'量价承接与板块联动收益信号',
+    'hgb_sklearn':'非线性收益回归', 'knn':'历史近邻参照',
+    'svr':'相似状态：RBF 核平滑，非标准 SVR', 'random_forest':'回归树集成对照', 'extra_trees':'随机化树回归对照',
+    'xgboost':'轻量提升树桩，非原生 XGBoost', 'lightgbm':'轻量树桩，非面板 LightGBM',
+    'lstm':'门控指数记忆，非神经网络 LSTM', 'ensemble':'价格预测融合，非托管 blend',
+}
+
 PACKAGE_IMPORTS = {
     "scikit-learn": "sklearn",
     "statsmodels": "statsmodels",
-    "prophet": "prophet",
     "xgboost": "xgboost",
     "lightgbm": "lightgbm",
     "tensorflow": "tensorflow",
@@ -93,6 +94,8 @@ def describe_models() -> list[dict[str, object]]:
         info = spec.factory().info
         row = asdict(info)
         row["model_id"] = model_id
+        row['decision_role'] = MODEL_ROLES[model_id]
+        row['implementation'] = spec.factory.__name__
         row["production_package"] = spec.production_package
         package_name = PACKAGE_IMPORTS.get(spec.production_package or "")
         row["production_package_installed"] = (

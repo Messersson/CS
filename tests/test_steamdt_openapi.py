@@ -107,7 +107,7 @@ class SteamDTOpenAPITests(unittest.TestCase):
                             "Remote Skin (Factory New)",
                             data_file=data_file,
                             horizon=7,
-                            selected_models=["arima", "ridge"],
+                            selected_models=["arima", "direct_ridge"],
                             use_live=False,
                         )
 

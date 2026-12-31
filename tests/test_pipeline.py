@@ -19,12 +19,12 @@ class PipelineTests(unittest.TestCase):
             "AWP | Asiimov (Field-Tested)",
             data_file=path,
             horizon=10,
-            selected_models=["arima", "ridge", "ensemble"],
+            selected_models=["arima", "direct_ridge", "ensemble"],
             use_live=False,
         )
         self.assertEqual(payload["horizon"], 10)
         self.assertEqual(len(payload["models"]), 3)
-        self.assertIn(payload["best_model_id"], {"arima", "ridge", "ensemble"})
+        self.assertIn(payload["best_model_id"], {"arima", "direct_ridge", "ensemble"})
         self.assertTrue(payload["history"])
         self.assertIn("trade_plan", payload)
         self.assertIn("trade_plan", payload["models"][0])
