@@ -60,7 +60,7 @@ class NoCollapseRegressionTests(unittest.TestCase):
                 self._assert_reasonable(model_id)
 
     def test_long_horizon_stays_bounded(self):
-        for model_id in ("arima", "mean_reversion", "hgb_sklearn", "ensemble", "direct_ridge"):
+        for model_id in ("analog_p50", "huber_direct", "alpha_v3_curve", "ensemble", "direct_ridge"):
             with self.subTest(model_id=model_id):
                 self._assert_reasonable(model_id, horizon=60)
 

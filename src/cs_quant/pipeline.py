@@ -494,12 +494,13 @@ def forecast_item(
     t_start = perf_counter()
     horizon = max(1, min(int(horizon), MAX_HORIZON))
     selected_models = selected_models or [
-        "naive",
         "wyckoff_panel",
+        "analog_p50",
+        "alpha_v3_curve",
+        "huber_direct",
         "direct_ridge",
-        "arima",
-        "hgb_sklearn",
         "ensemble",
+        "naive",
     ]
     valid_models = [model_id for model_id in selected_models if model_id in model_ids()]
     if not valid_models:

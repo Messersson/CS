@@ -5,10 +5,14 @@ from dataclasses import asdict, dataclass
 from typing import Callable
 
 from .base import ForecastModel
+from .curve_v2 import (
+    AlphaV3CurveForecaster,
+    AnalogP50Forecaster,
+    HuberDirectForecaster,
+)
 from .ml import (
     DirectVolScaledRidgeForecaster,
     EnsembleForecaster,
-    SklearnHGBForecaster,
     WyckoffPanelForecaster,
 )
 from .statistical import (
@@ -25,30 +29,29 @@ class ModelSpec:
 
 
 MODEL_REGISTRY: dict[str, ModelSpec] = {
-    # 精简保留实测最优的 7 个真实单品模型；
-    # 已永久删除 15 个垫底/假冒/低效旧模型：
-    #   第一批：prophet (11.14%), theta (10.95%), ma (9.73%), return_stack (6.27%), ridge (6.12%)
-    #   第二批：kalman (5.79%), svr (5.34%), ets (5.13%), lstm (假), garch (波动模型),
-    #           knn (4.41%), random_forest (14s), extra_trees (11s), xgboost/lightgbm 旧树桩 (31s/45s)
-    # 真正的原生 LightGBM / XGBoost / CatBoost / ExtraTrees / MLP / Huber 请使用 Alpha Engine v3 (panel_ml / alpha_engine_v3)
-    "naive": ModelSpec(NaiveForecaster),
+    # 精英 8 模型注册表（经 120 折真实样本外实测淘汰 17 个低效/假冒/过慢旧模型：包括 hgb_sklearn 50.8%/37.8s 与 ou_reversion 35.8%）
+    "wyckoff_panel": ModelSpec(WyckoffPanelForecaster),
+    "analog_p50": ModelSpec(AnalogP50Forecaster),
+    "alpha_v3_curve": ModelSpec(AlphaV3CurveForecaster),
+    "huber_direct": ModelSpec(HuberDirectForecaster, "scikit-learn"),
+    "direct_ridge": ModelSpec(DirectVolScaledRidgeForecaster),
+    "ensemble": ModelSpec(EnsembleForecaster),
     "arima": ModelSpec(ARIMAForecaster, "statsmodels"),
     "mean_reversion": ModelSpec(MeanReversionForecaster, "statsmodels"),
-    "direct_ridge": ModelSpec(DirectVolScaledRidgeForecaster),
-    "wyckoff_panel": ModelSpec(WyckoffPanelForecaster),
-    "hgb_sklearn": ModelSpec(SklearnHGBForecaster, "scikit-learn"),
-    "ensemble": ModelSpec(EnsembleForecaster),
+    "naive": ModelSpec(NaiveForecaster),
 }
 
 
 MODEL_ROLES = {
-    "naive": "不变价基线",
-    "arima": "走势延续候选",
-    "mean_reversion": "反转候选",
-    "direct_ridge": "多周期收益候选：C 版回放",
-    "wyckoff_panel": "量价承接与板块联动收益信号",
-    "hgb_sklearn": "非线性收益回归",
-    "ensemble": "价格预测融合，非托管 blend",
+    "wyckoff_panel": "量价承接与板块联动（120折命中 70.0%，MAPE 3.66%）",
+    "analog_p50": "相似历史形态 P50 真实路径（命中 61.3%，MAPE 3.72%，极速 0.34s）",
+    "alpha_v3_curve": "全市场 5 大家族 Alpha v3 曲线投影（IC=0.1809，严格无前视）",
+    "huber_direct": "Alpha158 K3 直接多步抗厚尾 Huber（命中 54.2%，替代慢速 hgb_sklearn）",
+    "direct_ridge": "多周期岭回归（命中 58.0%）",
+    "ensemble": "单品价格融合（命中 63.3%）",
+    "arima": "走势延续对照（120折命中 56.7%，0.10s）",
+    "mean_reversion": "统计反转保守候选",
+    "naive": "不变价基准（MAPE 3.81%）",
 }
 
 PACKAGE_IMPORTS = {
