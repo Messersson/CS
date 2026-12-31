@@ -8,21 +8,11 @@ from .base import ForecastModel
 from .ml import (
     DirectVolScaledRidgeForecaster,
     EnsembleForecaster,
-    ExtraTreesForecaster,
-    GradientBoostingStumpForecaster,
-    KNNPatternForecaster,
-    LightGBMStyleForecaster,
-    KernelSVRForecaster,
-    RandomForestForecaster,
-    SequenceMomentumForecaster,
     SklearnHGBForecaster,
     WyckoffPanelForecaster,
 )
 from .statistical import (
     ARIMAForecaster,
-    ETSForecaster,
-    GARCHRiskForecaster,
-    KalmanTrendForecaster,
     MeanReversionForecaster,
     NaiveForecaster,
 )
@@ -35,46 +25,35 @@ class ModelSpec:
 
 
 MODEL_REGISTRY: dict[str, ModelSpec] = {
-    # 已永久删除实测误差垫底的 5 个旧模型：prophet (11.14%), theta (10.95%), ma (9.73%), return_stack (6.27%), ridge (6.12%)
+    # 精简保留实测最优的 7 个真实单品模型；
+    # 已永久删除 15 个垫底/假冒/低效旧模型：
+    #   第一批：prophet (11.14%), theta (10.95%), ma (9.73%), return_stack (6.27%), ridge (6.12%)
+    #   第二批：kalman (5.79%), svr (5.34%), ets (5.13%), lstm (假), garch (波动模型),
+    #           knn (4.41%), random_forest (14s), extra_trees (11s), xgboost/lightgbm 旧树桩 (31s/45s)
+    # 真正的原生 LightGBM / XGBoost / CatBoost / ExtraTrees / MLP / Huber 请使用 Alpha Engine v3 (panel_ml / alpha_engine_v3)
     "naive": ModelSpec(NaiveForecaster),
-    "ets": ModelSpec(ETSForecaster, "statsmodels"),
     "arima": ModelSpec(ARIMAForecaster, "statsmodels"),
-    "kalman": ModelSpec(KalmanTrendForecaster, "pykalman"),
-    "garch": ModelSpec(GARCHRiskForecaster, "arch"),
     "mean_reversion": ModelSpec(MeanReversionForecaster, "statsmodels"),
     "direct_ridge": ModelSpec(DirectVolScaledRidgeForecaster),
     "wyckoff_panel": ModelSpec(WyckoffPanelForecaster),
     "hgb_sklearn": ModelSpec(SklearnHGBForecaster, "scikit-learn"),
-    "knn": ModelSpec(KNNPatternForecaster, "scikit-learn"),
-    "svr": ModelSpec(KernelSVRForecaster, "scikit-learn"),
-    "random_forest": ModelSpec(RandomForestForecaster, "scikit-learn"),
-    "extra_trees": ModelSpec(ExtraTreesForecaster, "scikit-learn"),
-    "xgboost": ModelSpec(GradientBoostingStumpForecaster, "xgboost"),
-    "lightgbm": ModelSpec(LightGBMStyleForecaster, "lightgbm"),
-    "lstm": ModelSpec(SequenceMomentumForecaster, "tensorflow"),
     "ensemble": ModelSpec(EnsembleForecaster),
 }
 
 
 MODEL_ROLES = {
-    'naive':'不变价基线', 'ets':'趋势候选：指数平滑',
-    'arima':'走势延续候选', 'kalman':'水平与趋势降噪',
-    'garch':'波动风险参照', 'mean_reversion':'反转候选',
-    'direct_ridge':'多周期收益候选：C 版回放', 'wyckoff_panel':'量价承接与板块联动收益信号',
-    'hgb_sklearn':'非线性收益回归', 'knn':'历史近邻参照',
-    'svr':'相似状态：RBF 核平滑，非标准 SVR', 'random_forest':'回归树集成对照', 'extra_trees':'随机化树回归对照',
-    'xgboost':'轻量提升树桩，非原生 XGBoost', 'lightgbm':'轻量树桩，非面板 LightGBM',
-    'lstm':'门控指数记忆，非神经网络 LSTM', 'ensemble':'价格预测融合，非托管 blend',
+    "naive": "不变价基线",
+    "arima": "走势延续候选",
+    "mean_reversion": "反转候选",
+    "direct_ridge": "多周期收益候选：C 版回放",
+    "wyckoff_panel": "量价承接与板块联动收益信号",
+    "hgb_sklearn": "非线性收益回归",
+    "ensemble": "价格预测融合，非托管 blend",
 }
 
 PACKAGE_IMPORTS = {
     "scikit-learn": "sklearn",
     "statsmodels": "statsmodels",
-    "xgboost": "xgboost",
-    "lightgbm": "lightgbm",
-    "tensorflow": "tensorflow",
-    "arch": "arch",
-    "pykalman": "pykalman",
 }
 
 
