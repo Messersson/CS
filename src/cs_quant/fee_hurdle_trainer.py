@@ -30,6 +30,7 @@ from typing import Any
 import numpy as np
 from sklearn.linear_model import LogisticRegression
 
+from .alpha_v2 import afml_bet_size
 from .config import DATA_DIR
 from .execution_alpha import targets as compute_exec_targets
 from .panel_ml import (
@@ -300,6 +301,7 @@ def replay_fee_hurdle(
     di_map: dict[str, dict[str, float]] | None = None,
     di_threshold: float | None = None,
     rank_map: dict[str, dict[str, float]] | None = None,
+    use_bet_sizing: bool = False,
     lock_days: int = 7,
     rebalance_days: int = 7,
 ) -> dict[str, Any]:
@@ -413,7 +415,12 @@ def replay_fee_hurdle(
                     if op <= 0:
                         continue
                     unit = op * (1.0 + slip)
-                    qty = int(min(cash, per_slot_budget) / unit)
+                    slot_budget = per_slot_budget
+                    if use_bet_sizing:
+                        slot_budget = per_slot_budget * float(
+                            afml_bet_size(p_prob, min_mult=0.50, max_mult=1.50, neutral_prob=0.50)
+                        )
+                    qty = int(min(cash, slot_budget) / unit)
                     if qty >= 1:
                         basis[iid] = op
                         slippage += qty * op * slip
@@ -671,6 +678,22 @@ def run_fee_hurdle_training(
             use_turnover_buffer=True, switch_buffer=0.012,
             di_map=di_map, di_threshold=avg_di_thresh,
             rank_map=rank_map_yp if rank_map_yp else None,
+        ),
+        "five_in_one_betsize_di_youpin": replay_fee_hurdle(
+            preds_yp, prices, topk=10, fee=0.020, slip=0.002,
+            use_hurdle_gate=True, min_prob=0.45, min_pred_net=0.005,
+            use_turnover_buffer=True, switch_buffer=0.012,
+            di_map=di_map, di_threshold=avg_di_thresh,
+            rank_map=rank_map_yp if rank_map_yp else None,
+            use_bet_sizing=True,
+        ),
+        "five_in_one_betsize_di_buff": replay_fee_hurdle(
+            preds_buff, prices, topk=10, fee=0.025, slip=0.002,
+            use_hurdle_gate=True, min_prob=0.45, min_pred_net=0.005,
+            use_turnover_buffer=True, switch_buffer=0.015,
+            di_map=di_map, di_threshold=avg_di_thresh,
+            rank_map=rank_map_yp if rank_map_yp else None,
+            use_bet_sizing=True,
         ),
         "rank_relax_di_youpin": replay_fee_hurdle(
             preds_yp, prices, topk=10, fee=0.020, slip=0.002,

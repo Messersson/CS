@@ -371,6 +371,8 @@ function renderFeeHurdleReport(fh) {
     rank_hurdle_buffer_di_buff: "★ 四合一 · Rank+门槛+缓冲+DI (BUFF 2.5%)",
     rank_hurdle_buffer_youpin: "★ 四合一 · Rank+门槛+缓冲 (悠悠 2.0%)",
     rank_hurdle_buffer_di_youpin: "★★ 四合一 · Rank+门槛+缓冲+DI (悠悠 2.0%)",
+    five_in_one_betsize_di_youpin: "★★★ 五合一 · +AFML概率仓位 (悠悠 2.0%)",
+    five_in_one_betsize_di_buff: "★★ 五合一 · +AFML概率仓位 (BUFF 2.5%)",
     rank_relax_di_youpin: "★★ 放宽门槛 · Rank+DI+缓冲 (悠悠 2.0%)",
   };
   const cmp = fh.account_replay_comparison || {};
