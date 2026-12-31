@@ -1,13 +1,11 @@
 """机构级金融量化升级组件（零新依赖，直接对标 Qlib / AFML / FreqAI）。
 
-包含四个严格因果（Zero Lookahead）的可复用模块：
+包含三个严格因果（Zero Lookahead）的可复用模块：
   1. **AFML Sample Uniqueness + 时间衰减权重**（López de Prado Ch.4）：
      修正 T+7 / 14d 重叠标签导致的样本伪独立与过拟合，同时按指数半衰期赋予近期行情更高权重。
   2. **Qlib `LambdaRank` 横截面排序构建器**：
      按交易日分组并生成离散相关性等级（0..n_bins-1），让 LightGBM 直接优化当日 Top-K 排序。
-  3. **简化版 Qlib `DoubleEnsemble`（ICDM 2020）**：
-     迭代执行阻尼样本重加权（避免噪声极值主导）与特征子集筛选（剔除冗余/失效因子）。
-  4. **FreqAI Dissimilarity Index (DI) 分布外门控**：
+  3. **FreqAI Dissimilarity Index (DI) 分布外门控**：
      仅在训练集上拟合标准化中心与典型距离，预测时识别极端未见行情（OOD）并触发观望保护。
 """
 
@@ -157,84 +155,6 @@ def cross_sectional_zscore(scores: np.ndarray, dates: np.ndarray) -> np.ndarray:
         else:
             out[m] = 0.0
     return out
-
-
-def fit_predict_double_ensemble(
-    X_tr: np.ndarray,
-    y_tr: np.ndarray,
-    X_te: np.ndarray,
-    *,
-    sample_weight: np.ndarray | None = None,
-    n_rounds: int = 3,
-    keep_ratio: float = 0.78,
-    min_features: int = 16,
-    random_state: int = 42,
-) -> tuple[np.ndarray, dict[str, Any]]:
-    """简化版 Qlib DoubleEnsemble（样本重加权 + 迭代特征筛选，基于 LightGBM）。
-
-    相比原始 MSE 树模型：
-      - 第 1 轮使用全部特征和 AFML 基础权重训练；
-      - 后续轮次对训练残差排序做**温和 Huber 阻尼重加权**（降权极端插针噪声、提权常规难样本），
-        并依据本轮增益重要性剔除尾部弱特征，迫使多轮子模型互补降噪。
-    """
-    import lightgbm as lgb
-
-    n_tr, n_feat = X_tr.shape
-    base_w = (
-        np.ones(n_tr, dtype=np.float64)
-        if sample_weight is None
-        else np.asarray(sample_weight, dtype=np.float64).copy()
-    )
-    cur_w = base_w.copy()
-    active_cols = np.arange(n_feat, dtype=np.int64)
-    round_preds: list[np.ndarray] = []
-    round_meta: list[dict[str, Any]] = []
-    cum_tr_pred = np.zeros(n_tr, dtype=np.float64)
-
-    for r in range(max(1, int(n_rounds))):
-        model = lgb.LGBMRegressor(
-            n_estimators=180,
-            learning_rate=0.04,
-            num_leaves=23,
-            subsample=0.8,
-            colsample_bytree=0.75,
-            min_child_samples=60,
-            reg_alpha=1.5,
-            reg_lambda=3.0,
-            n_jobs=-1,
-            random_state=random_state + r * 17,
-            verbose=-1,
-        )
-        model.fit(X_tr[:, active_cols], y_tr, sample_weight=cur_w)
-        p_te = model.predict(X_te[:, active_cols])
-        p_tr = model.predict(X_tr[:, active_cols])
-        round_preds.append(p_te)
-
-        cum_tr_pred = (cum_tr_pred * r + p_tr) / float(r + 1)
-        round_meta.append({"round": r + 1, "n_features": int(len(active_cols))})
-
-        if r < n_rounds - 1:
-            # 温和样本重加权：中等误差样本权重大，极端噪声离群点（top 10% 残差）封顶防过拟合
-            abs_err = np.abs(y_tr - cum_tr_pred)
-            p50 = float(np.median(abs_err)) or 1e-4
-            p90 = float(np.quantile(abs_err, 0.90)) or (p50 * 2.0)
-            ratio = np.clip(abs_err / p50, 0.5, 2.0)
-            outlier_damp = np.where(abs_err > p90, 0.55, 1.0)
-            # 按 Qlib SR 思路把样本权重温和向难度倾斜
-            reweight = 0.6 + 0.4 * ratio
-            cur_w = base_w * reweight * outlier_damp
-            mw = float(cur_w.mean())
-            if mw > 0:
-                cur_w = cur_w / mw
-
-            # 迭代特征筛选：按 gain 重要性剔除尾部弱特征，保留至少 min_features
-            imp = np.asarray(model.booster_.feature_importance(importance_type="gain"), dtype=np.float64)
-            target_k = max(min(min_features, len(active_cols)), int(round(len(active_cols) * keep_ratio)))
-            if target_k < len(active_cols):
-                top_local = np.argsort(imp)[-target_k:]
-                active_cols = np.sort(active_cols[top_local])
-
-    return np.mean(round_preds, axis=0), {"rounds": round_meta, "final_features": int(len(active_cols))}
 
 
 class DissimilarityIndexGate:

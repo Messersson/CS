@@ -41,7 +41,6 @@ from .quant_upgrades import (
     build_lambdarank_groups_and_labels,
     compute_afml_sample_weights,
     cross_sectional_zscore,
-    fit_predict_double_ensemble,
 )
 from .real_data import load_real_kline_dataset
 
@@ -728,20 +727,7 @@ def run_panel_ml_benchmark(
                 p_rank = rk_model.predict(X[te_m])
                 all_preds_reg["lgb_lambdarank"] = p_rank
 
-            # Qlib DoubleEnsemble（迭代阻尼样本重加权 + 特征筛选）
-            p_de, _ = fit_predict_double_ensemble(
-                X[tr_m],
-                fwd_ret[tr_m],
-                X[te_m],
-                sample_weight=w_tr,
-                n_rounds=3,
-                keep_ratio=0.78,
-                min_features=16,
-                random_state=42,
-            )
-            all_preds_reg["qlib_double_ensemble"] = p_de
-
-            # 同口径截面 Z-score 融合（实测剔除拖后腿的 qlib_double_ensemble，仅保留优胜组合）
+            # 同口径截面 Z-score 融合（已永久删除实测落后的 qlib_double_ensemble）
             te_d_arr = dates[te_m]
             blend_parts = [cross_sectional_zscore(all_preds_reg["panel_ensemble"], te_d_arr)]
             blend_parts.append(cross_sectional_zscore(all_preds_reg["lgb_afml_weighted"], te_d_arr))

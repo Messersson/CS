@@ -291,7 +291,6 @@ async function loadPanelMlStatus() {
       panel_ensemble: "Panel GBDT 融合 (LGB+XGB+CAT)",
       lgb_afml_weighted: "LightGBM + AFML 唯一性权重",
       lgb_lambdarank: "LightGBM LambdaRank (Qlib排序)",
-      qlib_double_ensemble: "Qlib DoubleEnsemble (降噪筛选)",
       lightgbm: "LightGBM (真实)",
       xgboost: "XGBoost (真实)",
       catboost: "CatBoost (真实)",

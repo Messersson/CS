@@ -100,7 +100,7 @@ def fit_predict_multi_horizon_fold(
     *,
     backends: dict[str, str | None] | None = None,
     include_catboost: bool = True,
-    horizons: tuple[int, ...] = (3, 7, 14, 21),
+    horizons: tuple[int, ...] = (3, 7),
 ) -> dict[str, np.ndarray]:
     """在单折内为每个周期严格用各自成熟的样本（`label_end_date < test_start_date`）训练专家头。"""
     bk = backends if backends is not None else detect_ml_backends()
@@ -183,30 +183,30 @@ def fit_predict_multi_horizon_fold(
 
                 gids = np.repeat(np.arange(len(grp), dtype=np.int32), grp)
                 yq = rel.astype(np.float64) / 4.0
-                pool = Pool(data=Xh[ord_], label=yq, group_id=gids, weight=wh[ord_])
-                for loss_name, tag in (("YetiRank", "cat_yetirank_h7"), ("QueryRMSE", "cat_qrmse_h7")):
-                    try:
-                        cm = CatBoostRanker(
-                            loss_function=loss_name,
-                            iterations=240,
-                            learning_rate=0.05,
-                            depth=6,
-                            l2_leaf_reg=5.0,
-                            random_seed=42,
-                            verbose=0,
-                            allow_writing_files=False,
-                            thread_count=-1,
-                        )
-                        cm.fit(pool)
-                        preds[tag] = cross_sectional_zscore(cm.predict(X_te), dates_te)
-                    except Exception:
-                        continue
+                pool_qrmse = Pool(data=Xh[ord_], label=yq, group_id=gids, weight=w_ord)
+                # 已永久删除实测垫底的 cat_yetirank_h7 (TBWin=49.91%, Gross=+0.70%)
+                try:
+                    cm = CatBoostRanker(
+                        loss_function="QueryRMSE",
+                        iterations=240,
+                        learning_rate=0.05,
+                        depth=6,
+                        l2_leaf_reg=5.0,
+                        random_seed=42,
+                        verbose=0,
+                        allow_writing_files=False,
+                        thread_count=-1,
+                    )
+                    cm.fit(pool_qrmse)
+                    preds["cat_qrmse_h7"] = cross_sectional_zscore(cm.predict(X_te), dates_te)
+                except Exception:
+                    pass
 
     # 构造跨周期共识融合（偏重 7d/14d 主周期）
     def _w_blend(keys: list[str]) -> np.ndarray | None:
         if not keys:
             return None
-        wmap = {"h3": 0.15, "h7": 0.35, "h14": 0.30, "h21": 0.20}
+        wmap = {"h3": 0.45, "h7": 0.55}
         ws = []
         arrs = []
         for k in keys:
@@ -230,12 +230,10 @@ def fit_predict_multi_horizon_fold(
         sup_parts.append((0.35, lgb_mh))
     if cat_mh is not None:
         sup_parts.append((0.35, cat_mh))
-    if "cat_yetirank_h7" in preds:
-        sup_parts.append((0.10, preds["cat_yetirank_h7"]))
     if "cat_qrmse_h7" in preds:
-        sup_parts.append((0.10, preds["cat_qrmse_h7"]))
+        sup_parts.append((0.15, preds["cat_qrmse_h7"]))
     if "extratrees_bag_h7" in preds:
-        sup_parts.append((0.10, preds["extratrees_bag_h7"]))
+        sup_parts.append((0.15, preds["extratrees_bag_h7"]))
     if sup_parts:
         wtot = sum(w for w, _ in sup_parts)
         preds["ens_multi_hz_champion"] = cross_sectional_zscore(
@@ -247,7 +245,7 @@ def fit_predict_multi_horizon_fold(
 def run_multi_horizon_benchmark(
     grouped: dict[str, list[MarketRecord]] | None = None,
     *,
-    horizons: tuple[int, ...] = (3, 7, 14, 21),
+    horizons: tuple[int, ...] = (3, 7),
     eval_horizon: int = 7,
     n_folds: int = 3,
     top_k: int = 20,

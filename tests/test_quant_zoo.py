@@ -45,7 +45,7 @@ def test_fit_predict_zoo_fold_produces_all_diverse_families() -> None:
         horizon=7,
         include_catboost_rank=False,  # 单元测试保持极速，真实冠军联赛开启 CatBoost QuerySoftMax
     )
-    for key in ("mlp_smooth", "spline_ridge", "huber_robust", "ens_non_tree", "ens_super_diverse"):
+    for key in ("mlp_smooth", "huber_robust", "ens_non_tree", "ens_super_diverse"):
         assert key in preds
         assert preds[key].shape == (n_te,)
         assert np.isfinite(preds[key]).all()

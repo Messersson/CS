@@ -29,9 +29,9 @@ from typing import Any
 
 import numpy as np
 from scipy.optimize import nnls
-from sklearn.linear_model import HuberRegressor, Ridge
+from sklearn.linear_model import HuberRegressor
 from sklearn.neural_network import MLPRegressor
-from sklearn.preprocessing import RobustScaler, SplineTransformer
+from sklearn.preprocessing import RobustScaler
 
 from .config import DATA_DIR
 from .costs import sell_fee_only_model
@@ -93,28 +93,6 @@ def _fit_predict_mlp_weighted(
     )
     mlp.fit(X_s, y_s)
     return mlp.predict(X_te_s)
-
-
-def _fit_predict_spline_ridge(
-    X_tr: np.ndarray,
-    y_tr: np.ndarray,
-    X_te: np.ndarray,
-    sample_weight: np.ndarray,
-) -> np.ndarray:
-    """光滑 B 样条非线性展开 + 强正则 Ridge（擅长捕捉低信噪比连续 U 型反转规律）。"""
-    scaler = RobustScaler()
-    X_s = np.clip(scaler.fit_transform(np.nan_to_num(X_tr, nan=0.0)), -4.0, 4.0)
-    X_te_s = np.clip(scaler.transform(np.nan_to_num(X_te, nan=0.0)), -4.0, 4.0)
-    y_c = np.clip(np.asarray(y_tr, dtype=np.float64), -0.5, 0.5)
-
-    # 对前 24 个最核心连续因子或全部方差显著因子做轻量 4 节点 B 样条展开
-    sp = SplineTransformer(n_knots=4, degree=2, include_bias=False)
-    Z_tr = sp.fit_transform(X_s)
-    Z_te = sp.transform(X_te_s)
-
-    model = Ridge(alpha=500.0)
-    model.fit(Z_tr, y_c, sample_weight=sample_weight)
-    return model.predict(Z_te)
 
 
 def _fit_predict_huber(
@@ -235,8 +213,7 @@ def fit_predict_zoo_fold(
     # 4. 平滑双隐层神经网络（Jane Street / Ubiquant Tabular MLP）
     raw_preds["mlp_smooth"] = _fit_predict_mlp_weighted(X_tr, exc_tr, X_te, w_tr)
 
-    # 5. 非线性 B 样条岭回归 & 抗极端插针 Huber 线性稳健模型
-    raw_preds["spline_ridge"] = _fit_predict_spline_ridge(X_tr, exc_tr, X_te, w_tr)
+    # 5. 抗极端插针 Huber 线性稳健模型（已删除垫底的 spline_ridge: IC=0.1180）
     raw_preds["huber_robust"] = _fit_predict_huber(X_tr, exc_tr, X_te, w_tr)
 
     # 统一按当日横截面 Z-score 对齐量纲，方便公平对比与低相关融合
@@ -248,13 +225,12 @@ def fit_predict_zoo_fold(
     if len(rank_keys) >= 2:
         z_preds["ens_rank_trio"] = np.mean([z_preds[k] for k in rank_keys], axis=0)
 
-    #   (b) non_tree_family: 仅非树异构家族 (MLP + Spline-Ridge + Huber)
-    nt_keys = [k for k in ("mlp_smooth", "spline_ridge", "huber_robust") if k in z_preds]
+    #   (b) non_tree_family: 纯非树异构家族 (MLP + Huber)
+    nt_keys = [k for k in ("mlp_smooth", "huber_robust") if k in z_preds]
     if len(nt_keys) >= 2:
         z_preds["ens_non_tree"] = np.mean([z_preds[k] for k in nt_keys], axis=0)
 
-    #   (c) super_ensemble_diverse: 4 大家族平衡融合（树回归 + 排序树群 + 神经网络 + 样条/Huber）
-    #       刻意限制单族占比，验证真正的多样性红利
+    #   (c) super_ensemble_diverse: 4 大家族平衡融合（树回归 + 排序树群 + 神经网络 + Huber 稳健线性）
     parts: list[np.ndarray] = []
     if "lgb_regclf" in z_preds:
         parts.append(0.25 * z_preds["lgb_regclf"])
@@ -264,8 +240,8 @@ def fit_predict_zoo_fold(
         parts.append(0.45 * z_preds["lgb_lambdarank"])
     if "mlp_smooth" in z_preds:
         parts.append(0.15 * z_preds["mlp_smooth"])
-    if "spline_ridge" in z_preds and "huber_robust" in z_preds:
-        parts.append(0.15 * (0.5 * z_preds["spline_ridge"] + 0.5 * z_preds["huber_robust"]))
+    if "huber_robust" in z_preds:
+        parts.append(0.15 * z_preds["huber_robust"])
     if parts:
         z_preds["ens_super_diverse"] = cross_sectional_zscore(np.sum(parts, axis=0), dates_te)
 
@@ -389,7 +365,7 @@ def run_quant_zoo_benchmark(
         )
     leaderboard.sort(key=lambda r: (r["rank_ic"], r["top20_net_youpin"]), reverse=True)
 
-    base_keys = [k for k in ("lgb_regclf", "lgb_lambdarank", "xgb_rank_ndcg", "cat_query_softmax", "mlp_smooth", "spline_ridge", "huber_robust") if k in saved_preds]
+    base_keys = [k for k in ("lgb_regclf", "lgb_lambdarank", "xgb_rank_ndcg", "cat_query_softmax", "mlp_smooth", "huber_robust") if k in saved_preds]
     report = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "elapsed_sec": round(time.perf_counter() - t0, 2),
@@ -477,7 +453,7 @@ def run_zoo_account_replay(
     test_start = max(int(len(uniq_d) * 0.55), horizon + 30)
     fold_len = max(12, (len(uniq_d) - test_start) // n_folds)
 
-    base_keys = ("lgb_regclf", "lgb_lambdarank", "xgb_rank_ndcg", "cat_query_softmax", "mlp_smooth", "spline_ridge", "huber_robust")
+    base_keys = ("lgb_regclf", "lgb_lambdarank", "xgb_rank_ndcg", "cat_query_softmax", "mlp_smooth", "huber_robust")
     # 存储逐日 (p_net_proxy, p_prob_proxy) 给 replay_fee_hurdle，同时记录 DI 分值
     preds_super: dict[str, dict[str, tuple[float, float]]] = {}
     preds_trio: dict[str, dict[str, tuple[float, float]]] = {}

@@ -10,7 +10,6 @@ from cs_quant.quant_upgrades import (
     build_lambdarank_groups_and_labels,
     compute_afml_sample_weights,
     cross_sectional_zscore,
-    fit_predict_double_ensemble,
 )
 
 
@@ -57,22 +56,6 @@ def test_cross_sectional_zscore_zero_mean_unit_var() -> None:
     assert abs(float(z[:5].std()) - 1.0) < 1e-6
     # 常数横截面应安全归零而不是 NaN
     assert np.allclose(z[5:], 0.0)
-
-
-def test_double_ensemble_runs_and_selects_features() -> None:
-    rng = np.random.default_rng(7)
-    n_tr, n_te, n_feat = 240, 40, 24
-    X_tr = rng.normal(size=(n_tr, n_feat))
-    X_te = rng.normal(size=(n_te, n_feat))
-    y_tr = 0.4 * X_tr[:, 0] - 0.3 * X_tr[:, 1] + 0.05 * rng.normal(size=n_tr)
-    preds, meta = fit_predict_double_ensemble(
-        X_tr, y_tr, X_te, n_rounds=3, keep_ratio=0.75, min_features=12
-    )
-    assert preds.shape == (n_te,)
-    assert np.isfinite(preds).all()
-    assert meta["rounds"][0]["n_features"] == 24
-    assert meta["final_features"] < 24
-    assert meta["final_features"] >= 12
 
 
 def test_dissimilarity_index_gate_detects_ood_and_handles_nans() -> None:
