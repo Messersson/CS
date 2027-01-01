@@ -27,19 +27,24 @@ from ..data import MarketRecord
 from .base import ForecastModel, ModelInfo
 
 
+HYBRID_SNAPSHOT_PATH = DATA_DIR / "hybrid_live_latest.json"
 V3_SNAPSHOT_PATH = DATA_DIR / "alpha_engine_v3_latest.json"
-_V3_CACHE: dict[str, Any] = {"mtime": 0.0, "by_item": {}}
+_V3_CACHE: dict[str, Any] = {"path": "", "mtime": 0.0, "by_item": {}}
 
 
 def _load_v3_lookup() -> dict[str, dict[str, Any]]:
-    if not V3_SNAPSHOT_PATH.exists():
+    """优先加载最新冠军 `hybrid_50_50` 快照（IC=0.2455），缺失时平滑回退 `alpha_engine_v3_latest.json`。"""
+    target = HYBRID_SNAPSHOT_PATH if HYBRID_SNAPSHOT_PATH.exists() else V3_SNAPSHOT_PATH
+    if not target.exists():
         return {}
     try:
-        mt = V3_SNAPSHOT_PATH.stat().st_mtime
-        if mt == _V3_CACHE["mtime"] and _V3_CACHE["by_item"]:
+        mt = target.stat().st_mtime
+        if str(target) == _V3_CACHE["path"] and mt == _V3_CACHE["mtime"] and _V3_CACHE["by_item"]:
             return _V3_CACHE["by_item"]
-        raw = json.loads(V3_SNAPSHOT_PATH.read_text(encoding="utf-8"))
-        by_item = {str(r["item_id"]): r for r in (raw.get("items") or []) if r.get("item_id")}
+        raw = json.loads(target.read_text(encoding="utf-8"))
+        rows = raw.get("rankings") or raw.get("items") or []
+        by_item = {str(r["item_id"]): r for r in rows if r.get("item_id")}
+        _V3_CACHE["path"] = str(target)
         _V3_CACHE["mtime"] = mt
         _V3_CACHE["by_item"] = by_item
         return by_item
@@ -240,8 +245,14 @@ class AlphaV3CurveForecaster(ForecastModel):
         iid = str(self.records[-1].item_id)
         row = _load_v3_lookup().get(iid)
         if row and str(row.get("as_of_date") or "")[:10] <= self.last_date.isoformat():
-            self._score_z = float(row.get("v3_score_z") or 0.0)
-            self._agree = float(row.get("family_agreement") or 0.5)
+            self._score_z = float(
+                row.get("hybrid_score_z") if row.get("hybrid_score_z") is not None else (row.get("v3_score_z") or 0.0)
+            )
+            ag_raw = row.get("family_agreement")
+            if isinstance(ag_raw, str):
+                self._agree = 1.0 if ag_raw in ("both_bull", "both_bear") else 0.5
+            else:
+                self._agree = float(ag_raw or 0.5)
             self._active = True
         else:
             self._active = False

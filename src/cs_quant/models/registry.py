@@ -44,7 +44,7 @@ MODEL_ROLES = {
     "elite_blend": "王牌三合一融合（Wyckoff + Analog P50 + Quantile L1）",
     "analog_p50": "相似历史形态 P50 真实路径（命中 61.3%，MAPE 3.72%，0.36s）",
     "quantile_direct_l1": "Alpha158 K3 直接多步 L1 中位数回归（命中 60.0%，抗插针）",
-    "alpha_v3_curve": "全市场 5 大家族 Alpha v3 曲线投影（IC=0.1809，严格无前视）",
+    "alpha_v3_curve": "Hybrid 50/50 全球曲线投影（Tree60+Qlib神经 IC=0.2455，自动回退 v3）",
     "direct_ridge": "多周期岭回归（命中 58.0%）",
     "naive": "不变价基准（MAPE 3.81%）",
 }

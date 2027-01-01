@@ -1063,6 +1063,27 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
             except Exception:
                 pass
 
+            # 每日自动刷新一次三层市场情绪快照；若 hybrid_live 快照过期（非今日）同步重算
+            try:
+                from .market_sentiment import SENTIMENT_LATEST_FILE, build_latest_sentiment_snapshot
+                from .hybrid_live import HYBRID_LIVE_FILE, generate_hybrid_live_snapshot
+
+                today_iso = datetime.now(timezone.utc).date().isoformat()
+                sent_stale = True
+                if SENTIMENT_LATEST_FILE.exists():
+                    s_obj = json.loads(SENTIMENT_LATEST_FILE.read_text(encoding="utf-8"))
+                    sent_stale = str(s_obj.get("as_of_date") or "")[:10] < today_iso
+                if sent_stale:
+                    build_latest_sentiment_snapshot(g_mtm)
+                hyb_stale = True
+                if HYBRID_LIVE_FILE.exists():
+                    h_obj = json.loads(HYBRID_LIVE_FILE.read_text(encoding="utf-8"))
+                    hyb_stale = str(h_obj.get("as_of_date") or "")[:10] < today_iso
+                if hyb_stale:
+                    generate_hybrid_live_snapshot(g_mtm)
+            except Exception:
+                pass
+
             # 每 30 分钟批量刷新持仓与核心流动标的的多平台实时报价并归档价差历史（1 次 batch 请求）
             try:
                 from .platform_compare import fetch_batch_platform_quotes
