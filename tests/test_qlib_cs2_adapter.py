@@ -57,3 +57,9 @@ def test_qlib_topk_dropout_respects_t7_and_reduces_turnover() -> None:
     # Category cap=1 across 2 categories (gun, knife) should cap open buys cleanly
     capped = run_qlib_topk_dropout_cs2(scores, grouped, topk=4, n_drop=1, hold_thresh=7, category_cap=1)
     assert capped["category_capped_skips"] > 0
+    # Integer lot execution: items above per_slot cannot be fractionally bought
+    whole = run_qlib_topk_dropout_cs2(
+        scores, grouped, initial_capital=500.0, topk=4, n_drop=1, hold_thresh=7, max_weight_per_item=0.25, integer_qty=True
+    )
+    assert whole["buys"] >= 1
+    assert whole["final_equity"] > 0.0

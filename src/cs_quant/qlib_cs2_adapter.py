@@ -44,6 +44,7 @@ def run_qlib_topk_dropout_cs2(
     max_price: float | None = None,
     category_cap: int | None = None,
     max_weight_per_item: float | None = None,
+    integer_qty: bool = False,
     slippage_bps: float = 20.0,
     min_score_edge_to_swap: float = 0.0,
 ) -> dict[str, Any]:
@@ -201,7 +202,9 @@ def run_qlib_topk_dropout_cs2(
                     if per_slot >= min_price:
                         for s, px in buy_list:
                             fill_px = px * (1.0 + slip)
-                            qty = per_slot / fill_px
+                            qty = float(int(per_slot // fill_px)) if integer_qty else (per_slot / fill_px)
+                            if qty <= 0.0:
+                                continue
                             cost = qty * fill_px
                             if cost <= cash + 1e-6:
                                 cash = max(0.0, cash - cost)
