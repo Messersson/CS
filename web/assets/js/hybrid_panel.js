@@ -170,12 +170,23 @@
       const rAll = reg.ALL || {};
       const rBull = reg.BULL || {};
       const rBear = reg.BEAR || {};
+      const p14 = reg.paired_14d_honest_live || {};
+      const p14Models = Array.isArray(p14.models) ? p14.models : [];
+      const naiveRow = p14Models.find((m) => m.model_id === "naive");
+      const p14Note = p14.available
+        ? `<div style="margin-top:8px;padding:7px 10px;border-radius:7px;background:rgba(15,23,42,.55);border:1px solid rgba(148,163,184,.16);font-size:11px;color:#94a3b8;line-height:1.5">
+            实盘 14d 诚实口径（${esc(p14.window || "--")} · ${esc(p14.unique_real_moves || 0)} 组到期走势）：
+            同期大盘上涨基准 <b style="color:#e2e8f0">${fmt(Number(p14.market_base_up_rate || 0) * 100, 1)}%</b>（均值 +${fmt(Number(p14.market_mean_return || 0) * 100, 2)}%）；
+            ${naiveRow ? `<code>naive</code> 中性预测 <b>${esc(naiveRow.n_neutral_skipped || 0)}</b> 条已剔除（不再误算看跌）；` : ""}
+            注：<code>BULL</code> 历史样本仅 ${esc(rBull.days || 0)} 天，动量权重需持续前向观察。
+          </div>`
+        : "";
       const regHtml = rAll.days
         ? `<div class="hyb-kpis" style="margin-top:8px;margin-bottom:0">
             <div class="hyb-kpi"><div class="hyb-kpi-l">全样本超额胜率（${esc(rAll.days)}天）</div><div class="hyb-kpi-v">${fmt(Number(rAll.top20_excess_hit_vs_mkt||0)*100,1)}%</div><div class="hyb-kpi-h">ICIR ${fmt(rAll.icir,3)} · 7d超额 +${fmt(Number(rAll.top20_excess_7d||0)*100,2)}%</div></div>
             <div class="hyb-kpi"><div class="hyb-kpi-l">牛市 BULL（${esc(rBull.days||0)}天）</div><div class="hyb-kpi-v">${fmt(Number(rBull.top20_abs_hit||0)*100,1)}%</div><div class="hyb-kpi-h">超额胜率 ${fmt(Number(rBull.top20_excess_hit_vs_mkt||0)*100,1)}% · +${fmt(Number(rBull.top20_excess_7d||0)*100,2)}%</div></div>
             <div class="hyb-kpi"><div class="hyb-kpi-l">熊市 BEAR（${esc(rBear.days||0)}天）</div><div class="hyb-kpi-v">${fmt(Number(rBear.top20_excess_hit_vs_mkt||0)*100,1)}%</div><div class="hyb-kpi-h">IC ${fmt(rBear.rank_ic,4)} · 7d超额 +${fmt(Number(rBear.top20_excess_7d||0)*100,2)}%</div></div>
-          </div>`
+          </div>${p14Note}`
         : "";
       card.innerHTML = `
         <div class="hyb-hdr">
@@ -258,7 +269,7 @@
             <div class="hyb-sub">
               截至 ${esc(data.as_of_date)} · 共评 ${esc(data.items_scored)} 品 (S:${esc(tc.S||0)} A:${esc(tc.A||0)} B:${esc(tc.B||0)} C:${esc(tc.C||0)})
               · 恐慌贪婪 ${fmt(sc.fear_greed_score, 1)} (${esc(sc.regime || "--")})${esc(regTag)}
-              · ${data.neural_available ? "GPU神经在线" : "树模型兜底"}
+              · ${data.neural_available ? `GPU神经在线${data.neural_as_of_date ? ` (${esc(data.neural_as_of_date)})` : ""}` : "树模型兜底"}
             </div>
           </div>
           <div class="hyb-seg">

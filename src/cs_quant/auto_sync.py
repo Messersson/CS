@@ -1063,6 +1063,14 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
             except Exception:
                 pass
 
+            # 增量同步 steamdt_kline 日线缓存至 SQLite kline_daily（保持 GPU 神经模型数据源零滞后）
+            try:
+                from .collector.store import sync_daily_bars_from_cache
+
+                sync_daily_bars_from_cache()
+            except Exception:
+                pass
+
             # 每日自动刷新一次三层市场情绪快照；若 hybrid_live 快照过期（非今日）同步重算
             try:
                 from .market_sentiment import SENTIMENT_LATEST_FILE, build_latest_sentiment_snapshot
@@ -1079,6 +1087,10 @@ def _run_one_cycle(*, include_hourly: bool = True) -> None:
                 if HYBRID_LIVE_FILE.exists():
                     h_obj = json.loads(HYBRID_LIVE_FILE.read_text(encoding="utf-8"))
                     hyb_stale = str(h_obj.get("as_of_date") or "")[:10] < today_iso
+                    from .hybrid_live import LIVE_NEURAL_FILE
+                    if not hyb_stale and LIVE_NEURAL_FILE.exists():
+                        n_obj = json.loads(LIVE_NEURAL_FILE.read_text(encoding="utf-8"))
+                        hyb_stale = str(n_obj.get("as_of_date") or "")[:10] > str(h_obj.get("neural_as_of_date") or "")[:10]
                 if hyb_stale:
                     generate_hybrid_live_snapshot(g_mtm)
             except Exception:

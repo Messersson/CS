@@ -16,6 +16,7 @@ from cs_quant.collector.store import (
     quotes_as_of,
     record_quotes,
     status,
+    sync_daily_bars_from_cache,
 )
 
 
@@ -270,3 +271,29 @@ def test_runner_collects_catalog_daily_and_quotes_with_fake_sources(tmp_path: Pa
     assert q_next["status"] == "ok" and q_next["quotes_changed"] == 0
     assert conn.execute("SELECT COUNT(*) FROM quotes_pit").fetchone()[0] == 2
     assert latest_quotes(conn, ["A"])["A"][0]["tier"] == "A"
+
+
+def test_sync_daily_bars_from_cache_is_idempotent(tmp_path: Path) -> None:
+    kdir = tmp_path / "steamdt_kline"
+    kdir.mkdir()
+    sample = {
+        "market_hash_name": "AK-47 | Redline (Field-Tested)",
+        "fetched_at": "2027-01-01T04:00:00+00:00",
+        "kline": [
+            {"date": "2026-12-31", "open": 100.0, "high": 102.0, "low": 99.0, "close": 101.0},
+            {"date": "2027-01-01", "open": 101.0, "high": 103.0, "low": 100.5, "close": 102.5},
+        ],
+    }
+    (kdir / "AK-47_Redline_Field-Tested_2_ALL_abc123.json").write_text(
+        json.dumps(sample), encoding="utf-8"
+    )
+    conn = connect(tmp_path / "market.sqlite3")
+    r1 = sync_daily_bars_from_cache(conn, data_dir=tmp_path, final_before_date="2027-01-01")
+    assert r1 == {"items": 1, "rows_inserted": 2}
+    bars = latest_daily_bars(conn, "AK-47 | Redline (Field-Tested)", final_only=False)
+    assert [b["date"] for b in bars] == ["2026-12-31", "2027-01-01"]
+    assert bars[0]["is_final"] is True and bars[1]["is_final"] is False
+
+    r2 = sync_daily_bars_from_cache(conn, data_dir=tmp_path, final_before_date="2027-01-01")
+    assert r2 == {"items": 1, "rows_inserted": 0}
+    conn.close()

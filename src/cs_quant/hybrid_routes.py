@@ -53,6 +53,7 @@ def get_hybrid_latest_payload(*, top_n: int = 50, min_price: float = 0.0, max_pr
         "as_of_date": snap.get("as_of_date"),
         "generated_at": snap.get("generated_at"),
         "neural_available": snap.get("neural_available"),
+        "neural_as_of_date": snap.get("neural_as_of_date"),
         "weights": snap.get("weights"),
         "sentiment_context": snap.get("sentiment_context"),
         "items_scored": snap.get("items_scored"),

@@ -799,3 +799,77 @@ def migrate_legacy_caches(conn: sqlite3.Connection, *, data_dir: Path | str = DA
                 counts["quote_rows"] += written
 
     return counts
+
+
+def sync_daily_bars_from_cache(
+    conn: sqlite3.Connection | None = None,
+    *,
+    data_dir: Path | None = None,
+    final_before_date: str | None = None,
+    source: str = "steamdt_kline_sync",
+) -> dict[str, int]:
+    """将 ``data/steamdt_kline/*_2_ALL_*.json`` 增量同步写入 ``kline_daily``（只追加变化行，幂等）。"""
+    base_dir = data_dir if data_dir is not None else DATA_DIR
+    kline_dir = base_dir / "steamdt_kline"
+    if not kline_dir.exists():
+        return {"items": 0, "rows_inserted": 0}
+
+    own_conn = conn is None
+    if own_conn:
+        conn = connect(market_db_path())
+    assert conn is not None
+
+    slug_map: dict[str, str] = {}
+    base_path = base_dir / "steamdt_base_items.json"
+    if base_path.exists():
+        try:
+            items = json.loads(base_path.read_text(encoding="utf-8"))
+            if isinstance(items, dict):
+                items = items.get("items") or items.get("data") or []
+            for row in items:
+                if not isinstance(row, dict):
+                    continue
+                name = str(row.get("market_hash_name") or row.get("item_id") or "").strip()
+                if name:
+                    slug_map[_slug_of(name)] = name
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    cutoff = final_before_date or date.today().isoformat()
+    synced_items = 0
+    rows_inserted = 0
+    try:
+        for file_path in sorted(kline_dir.glob("*_2_ALL_*.json")):
+            parts = file_path.stem.split("_")
+            if len(parts) < 4 or parts[-3] != "2":
+                continue
+            try:
+                payload = json.loads(file_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(payload, dict):
+                item_id = str(payload.get("market_hash_name") or payload.get("item_id") or "").strip()
+                rows = payload.get("kline")
+                fetched_at = str(payload.get("fetched_at") or _mtime_iso(file_path))
+            else:
+                item_id = ""
+                rows = payload
+                fetched_at = _mtime_iso(file_path)
+            if not item_id:
+                slug = "_".join(parts[:-3])
+                item_id = slug_map.get(slug, "")
+            if not item_id or not isinstance(rows, list) or not rows:
+                continue
+            rows_inserted += insert_daily_bars(
+                conn,
+                item_id,
+                rows,
+                fetched_at=fetched_at,
+                final_before_date=cutoff,
+                source=source,
+            )
+            synced_items += 1
+    finally:
+        if own_conn:
+            conn.close()
+    return {"items": synced_items, "rows_inserted": rows_inserted}
