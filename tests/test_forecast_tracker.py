@@ -188,7 +188,7 @@ class ForecastTrackerAndOptimizerTests(unittest.TestCase):
         ]
         bf = backfill_ledger_from_records(
             {"Skin X": recs},
-            model_ids=("naive", "direct_ridge"),
+            model_ids=("naive", "wyckoff_panel"),
             horizon=5,
             min_train=35,
             step=2,

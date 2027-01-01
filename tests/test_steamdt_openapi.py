@@ -107,7 +107,7 @@ class SteamDTOpenAPITests(unittest.TestCase):
                             "Remote Skin (Factory New)",
                             data_file=data_file,
                             horizon=7,
-                            selected_models=["analog_p50", "direct_ridge"],
+                            selected_models=["analog_p50", "wyckoff_panel"],
                             use_live=False,
                         )
 

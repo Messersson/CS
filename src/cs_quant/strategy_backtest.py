@@ -223,7 +223,7 @@ def _signal_for_strategy(
     if strategy == "model_signal":
         if day_index % max(1, rebalance_every) != 0:
             return "HOLD", 0.0
-        selected_id = model_id or "direct_ridge"
+        selected_id = model_id or "wyckoff_panel"
         try:
             model = create_model(selected_id).fit(history)
             path = model.predict(horizon)
@@ -246,7 +246,7 @@ def run_strategy_backtest(
     records: list[MarketRecord],
     *,
     strategy: str = "vol_managed_momentum",
-    model_id: str | None = "direct_ridge",
+    model_id: str | None = "wyckoff_panel",
     cost_model: CostModel = DEFAULT_COST_MODEL,
     initial_capital: float = 100_000.0,
     horizon: int = 14,

@@ -249,11 +249,11 @@ def run_30m_system_reforecast(
         as_of_iso = recs[-1].date.isoformat()
         last_px = float(recs[-1].price)
         try:
-            model = create_model("direct_ridge").fit(recs)
+            model = create_model("wyckoff_panel").fit(recs)
             pts = [pt.__dict__ for pt in model.to_points(model.predict(horizon))]
             ok = record_30m_forecast_snapshot(
                 item_id=iid,
-                model_id="direct_ridge",
+                model_id="wyckoff_panel",
                 as_of_date=as_of_iso,
                 last_price=last_px,
                 points=pts,

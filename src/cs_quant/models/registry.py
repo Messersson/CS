@@ -12,7 +12,6 @@ from .curve_v2 import (
     QuantileDirectL1Forecaster,
 )
 from .ml import (
-    DirectVolScaledRidgeForecaster,
     WyckoffPanelForecaster,
 )
 from .statistical import NaiveForecaster
@@ -25,28 +24,26 @@ class ModelSpec:
 
 
 MODEL_REGISTRY: dict[str, ModelSpec] = {
-    # 精英 7 模型核心注册表（已累计永久删除 20 个垫底/假冒/过慢/冗余旧模型：
+    # 精英 6 模型核心注册表（已累计永久删除 21 个垫底/假冒/过慢/冗余/逆势旧模型：
     #   prophet, theta, ma, return_stack, ridge, kalman, svr, ets, lstm, garch,
     #   knn, extra_trees, random_forest, xgboost/lightgbm旧树桩, hgb_sklearn,
-    #   ou_reversion, softmax_analog, huber_direct, arima, mean_reversion, 旧ensemble）
+    #   ou_reversion, softmax_analog, huber_direct, arima, mean_reversion, 旧ensemble, direct_ridge）
     "wyckoff_panel": ModelSpec(WyckoffPanelForecaster),
     "elite_blend": ModelSpec(EliteBlendForecaster),
     "analog_p50": ModelSpec(AnalogP50Forecaster),
     "quantile_direct_l1": ModelSpec(QuantileDirectL1Forecaster, "scikit-learn"),
     "alpha_v3_curve": ModelSpec(AlphaV3CurveForecaster),
-    "direct_ridge": ModelSpec(DirectVolScaledRidgeForecaster),
     "naive": ModelSpec(NaiveForecaster),
 }
 
 
 MODEL_ROLES = {
-    "wyckoff_panel": "量价承接与板块联动（120折命中 70.0%，MAPE 3.66%）",
+    "wyckoff_panel": "量价承接与板块联动（120折命中 70.0%，MAPE 3.66%；实盘 14d 56.4%）",
     "elite_blend": "王牌三合一融合（Wyckoff + Analog P50 + Quantile L1）",
     "analog_p50": "相似历史形态 P50 真实路径（命中 61.3%，MAPE 3.72%，0.36s）",
     "quantile_direct_l1": "Alpha158 K3 直接多步 L1 中位数回归（命中 60.0%，抗插针）",
     "alpha_v3_curve": "Hybrid 50/50 全球曲线投影（Tree60+Qlib神经 IC=0.2455，自动回退 v3）",
-    "direct_ridge": "多周期岭回归（命中 58.0%）",
-    "naive": "不变价基准（MAPE 3.81%）",
+    "naive": "不变价中性基准（MAPE 3.81%）",
 }
 
 PACKAGE_IMPORTS = {

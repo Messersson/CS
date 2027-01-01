@@ -715,7 +715,7 @@ def backfill_ledger_from_records(
         "elite_blend",
         "analog_p50",
         "quantile_direct_l1",
-        "direct_ridge",
+        "alpha_v3_curve",
     ),
     horizon: int = 7,
     min_train: int = 150,

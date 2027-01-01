@@ -499,7 +499,6 @@ def forecast_item(
         "analog_p50",
         "quantile_direct_l1",
         "alpha_v3_curve",
-        "direct_ridge",
         "naive",
     ]
     valid_models = [model_id for model_id in selected_models if model_id in model_ids()]
