@@ -166,6 +166,17 @@
           </div>`
         )
         .join("");
+      const reg = data.regime_report || {};
+      const rAll = reg.ALL || {};
+      const rBull = reg.BULL || {};
+      const rBear = reg.BEAR || {};
+      const regHtml = rAll.days
+        ? `<div class="hyb-kpis" style="margin-top:8px;margin-bottom:0">
+            <div class="hyb-kpi"><div class="hyb-kpi-l">全样本超额胜率（${esc(rAll.days)}天）</div><div class="hyb-kpi-v">${fmt(Number(rAll.top20_excess_hit_vs_mkt||0)*100,1)}%</div><div class="hyb-kpi-h">ICIR ${fmt(rAll.icir,3)} · 7d超额 +${fmt(Number(rAll.top20_excess_7d||0)*100,2)}%</div></div>
+            <div class="hyb-kpi"><div class="hyb-kpi-l">牛市 BULL（${esc(rBull.days||0)}天）</div><div class="hyb-kpi-v">${fmt(Number(rBull.top20_abs_hit||0)*100,1)}%</div><div class="hyb-kpi-h">超额胜率 ${fmt(Number(rBull.top20_excess_hit_vs_mkt||0)*100,1)}% · +${fmt(Number(rBull.top20_excess_7d||0)*100,2)}%</div></div>
+            <div class="hyb-kpi"><div class="hyb-kpi-l">熊市 BEAR（${esc(rBear.days||0)}天）</div><div class="hyb-kpi-v">${fmt(Number(rBear.top20_excess_hit_vs_mkt||0)*100,1)}%</div><div class="hyb-kpi-h">IC ${fmt(rBear.rank_ic,4)} · 7d超额 +${fmt(Number(rBear.top20_excess_7d||0)*100,2)}%</div></div>
+          </div>`
+        : "";
       card.innerHTML = `
         <div class="hyb-hdr">
           <div class="hyb-title">
@@ -199,6 +210,7 @@
         </div>
         <div style="margin-bottom:8px;font-size:11.5px;color:#94a3b8">板块 7d 上涨宽度：${secHtml || "--"}</div>
         <div class="hyb-grid7">${indsHtml}</div>
+        ${regHtml}
       `;
     } catch (err) {
       card.innerHTML = `<div class="hyb-sub">情绪快照加载失败：${esc(err.message)}</div>`;
@@ -228,22 +240,24 @@
             <td style="font-weight:700;color:${Number(r.hybrid_score_z) >= 0 ? "#34d399" : "#fb7185"}">${Number(r.hybrid_score_z) >= 0 ? "+" : ""}${fmt(r.hybrid_score_z, 3)}</td>
             <td style="font-variant-numeric:tabular-nums">${fmt(r.tree60_z, 2)}</td>
             <td style="font-variant-numeric:tabular-nums">${r.neural_z != null ? fmt(r.neural_z, 2) : "--"}</td>
+            <td style="font-variant-numeric:tabular-nums">${r.momentum_z != null ? fmt(r.momentum_z, 2) : "--"}</td>
             <td>${agreementBadge(r.family_agreement)}</td>
           </tr>`
         )
         .join("");
       const sc = data.sentiment_context || {};
       const tc = data.tier_counts || {};
+      const regTag = sc.market_regime ? ` · 状态 ${sc.market_regime} (动量权重 ${fmt(Number(sc.alpha_momentum||0)*100,0)}%)` : "";
       card.innerHTML = `
         <div class="hyb-hdr">
           <div>
             <div class="hyb-title">
-              Hybrid 50/50 冠军选品榜（Tree-60f + Qlib TCN/ALSTM GPU）
-              <span class="hyb-badge hyb-b-bull">IC=0.2455 · ICIR=1.267</span>
+              Regime Dual 冠军选品榜（Tree-60f + Qlib TCN/ALSTM + 状态动量）
+              <span class="hyb-badge hyb-b-bull">IC=0.2408 · ICIR=1.374</span>
             </div>
             <div class="hyb-sub">
               截至 ${esc(data.as_of_date)} · 共评 ${esc(data.items_scored)} 品 (S:${esc(tc.S||0)} A:${esc(tc.A||0)} B:${esc(tc.B||0)} C:${esc(tc.C||0)})
-              · 恐慌贪婪 ${fmt(sc.fear_greed_score, 1)} (${esc(sc.regime || "--")})
+              · 恐慌贪婪 ${fmt(sc.fear_greed_score, 1)} (${esc(sc.regime || "--")})${esc(regTag)}
               · ${data.neural_available ? "GPU神经在线" : "树模型兜底"}
             </div>
           </div>
@@ -255,9 +269,9 @@
         <div class="hyb-tbl-wrap">
           <table class="data-table">
             <thead>
-              <tr><th>#</th><th>饰品（点击分析）</th><th>品类</th><th>最新价</th><th>分层</th><th>Hybrid Z</th><th>Tree60 Z</th><th>Neural Z</th><th>家族共识</th></tr>
+              <tr><th>#</th><th>饰品（点击分析）</th><th>品类</th><th>最新价</th><th>分层</th><th>综合 Z</th><th>Tree60 Z</th><th>Neural Z</th><th>动量 Z</th><th>家族共识</th></tr>
             </thead>
-            <tbody>${rows || '<tr><td colspan="9">暂无数据</td></tr>'}</tbody>
+            <tbody>${rows || '<tr><td colspan="10">暂无数据</td></tr>'}</tbody>
           </table>
         </div>
       `;

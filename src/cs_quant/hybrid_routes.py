@@ -19,6 +19,7 @@ from .market_sentiment import SENTIMENT_LATEST_FILE
 
 UPSTREAM_SENTIMENT_FILE = DATA_DIR / "upstream_sentiment_latest.json"
 HYBRID_BENCHMARK_FILE = DATA_DIR / "ultimate_hybrid_benchmark.json"
+REGIME_REPORT_FILE = DATA_DIR / "regime_evaluation_report.json"
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -64,10 +65,24 @@ def get_hybrid_latest_payload(*, top_n: int = 50, min_price: float = 0.0, max_pr
 def get_sentiment_latest_payload() -> dict[str, Any]:
     l3 = _read_json(SENTIMENT_LATEST_FILE)
     cnn7 = _read_json(UPSTREAM_SENTIMENT_FILE)
+    reg = _read_json(REGIME_REPORT_FILE)
+    regime_summary = None
+    if reg:
+        rb = reg.get("regime_breakdown", {}).get("regime_dual_bull35") or {}
+        regime_summary = {
+            "model": "regime_dual_bull35",
+            "aligned_rows": reg.get("aligned_rows"),
+            "ALL": rb.get("ALL"),
+            "BULL": rb.get("BULL"),
+            "NEUTRAL": rb.get("NEUTRAL"),
+            "BEAR": rb.get("BEAR"),
+            "paired_14d_honest_live": reg.get("paired_14d_honest_live"),
+        }
     return {
-        "available": bool(l3 or cnn7),
+        "available": bool(l3 or cnn7 or regime_summary),
         "three_layer": l3,
         "cnn7_upstream": cnn7,
+        "regime_report": regime_summary,
     }
 
 

@@ -33,9 +33,10 @@ from .market_sentiment import (
     compute_daily_breadth_and_fear_greed,
 )
 from .multi_horizon_stack import _compute_forward_excess_for_horizon, align_horizon_targets
-from .panel_ml import _mature_training_rows, build_panel_matrix, detect_ml_backends, item_category
+from .panel_ml import FEATURE_NAMES, _mature_training_rows, build_panel_matrix, detect_ml_backends, item_category
 from .quant_upgrades import cross_sectional_zscore
 from .real_data import load_real_kline_dataset
+from .regime_models import classify_market_regime
 
 LIVE_NEURAL_FILE = DATA_DIR / "qlib_neural_live_latest.json"
 HYBRID_LIVE_FILE = DATA_DIR / "hybrid_live_latest.json"
@@ -358,16 +359,39 @@ def generate_hybrid_live_snapshot(
     hybrid_z_map = _zscore_dict(combined_raw)
 
     sent_snap = build_latest_sentiment_snapshot(grouped, save_path=SENTIMENT_LATEST_FILE)
-    fg_score = float(sent_snap.get("layer1_breadth_fear_greed", {}).get("fear_greed_score", 50.0))
-    fg_regime = str(sent_snap.get("layer1_breadth_fear_greed", {}).get("regime", "NEUTRAL"))
+    l1 = sent_snap.get("layer1_breadth_fear_greed", {})
+    fg_score = float(l1.get("fear_greed_score", 50.0))
+    above_ma30 = float(l1.get("mkt_above_ma30", 0.50))
+    fg_regime = str(l1.get("regime", "NEUTRAL"))
     ob_score = sent_snap.get("layer2_orderbook_pit", {}).get("orderbook_sentiment_score")
+    mkt_regime = classify_market_regime(fg_score, above_ma30)
+    alpha_mom = 0.35 if mkt_regime == "BULL" else (0.10 if mkt_regime == "NEUTRAL" else 0.0)
+
+    # 严格因果截面动量（仅当日及过去窗口）
+    idx_r14 = FEATURE_NAMES.index("ret_14d")
+    idx_r30 = FEATURE_NAMES.index("ret_30d")
+    idx_dm30 = FEATURE_NAMES.index("dist_ma30")
+    mom_raw = {
+        str(items[te_idx[i]]): 0.35 * float(X_full[te_idx[i], idx_r14])
+        + 0.35 * float(X_full[te_idx[i], idx_r30])
+        + 0.30 * float(X_full[te_idx[i], idx_dm30])
+        for i in range(len(te_idx))
+    }
+    mom_z_map = _zscore_dict(mom_raw)
+    final_raw = {
+        iid: (1.0 - alpha_mom) * float(hybrid_z_map.get(iid, 0.0)) + alpha_mom * float(mom_z_map.get(iid, 0.0))
+        for iid in hybrid_z_map
+    }
+    final_z_map = _zscore_dict(final_raw)
 
     rankings: list[dict[str, Any]] = []
     for i in range(len(te_idx)):
         gi = int(te_idx[i])
         iid = str(items[gi])
         px = float(prices[gi])
-        hz_val = float(hybrid_z_map.get(iid, 0.0))
+        hz_val = float(final_z_map.get(iid, 0.0))
+        rev_z = float(hybrid_z_map.get(iid, 0.0))
+        mz = float(mom_z_map.get(iid, 0.0))
         tz = float(tree_z_map.get(iid, 0.0))
         nz = neu_z_map.get(iid)
         agree = "both_bull" if (nz is not None and tz > 0 and nz > 0) else (
@@ -381,6 +405,8 @@ def generate_hybrid_live_snapshot(
             "as_of_date": str(ds_str[gi]),
             "last_price": round(px, 2),
             "hybrid_score_z": round(hz_val, 4),
+            "reversal_hybrid_z": round(rev_z, 4),
+            "momentum_z": round(mz, 4),
             "tree60_z": round(tz, 4),
             "neural_z": round(float(nz), 4) if nz is not None else None,
             "tier": _tier_from_z(hz_val),
@@ -394,7 +420,7 @@ def generate_hybrid_live_snapshot(
     for r in rankings:
         tier_counts[r["tier"]] += 1
 
-    model_ver = "hybrid_50_50_tree60_qlib_neural" if neural_used else "tree60_only_fallback"
+    model_ver = "regime_dual_bull35_tree60_qlib_neural" if neural_used else "tree60_only_fallback"
     tp_ge20 = build_target_portfolio_snapshot(
         rankings,
         account_id="ai_autopilot_paper",
@@ -428,11 +454,14 @@ def generate_hybrid_live_snapshot(
         "elapsed_sec": round(time.perf_counter() - t0, 2),
         "neural_available": neural_used,
         "neural_as_of_date": (neural_pack or {}).get("as_of_date", ""),
-        "weights": {"neural": eff_w_neural, "tree60": round(1.0 - eff_w_neural, 4)},
+        "weights": {"neural": eff_w_neural, "tree60": round(1.0 - eff_w_neural, 4), "alpha_momentum": alpha_mom},
         "tree_models_used": sorted(preds.keys()),
         "sentiment_context": {
             "fear_greed_score": fg_score,
+            "mkt_above_ma30": round(above_ma30, 4),
             "regime": fg_regime,
+            "market_regime": mkt_regime,
+            "alpha_momentum": alpha_mom,
             "orderbook_sentiment_score": ob_score,
         },
         "items_scored": len(rankings),
