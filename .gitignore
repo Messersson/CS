@@ -64,3 +64,4 @@ Thumbs.db
 .workbuddy/
 .workbuddy-ai/
 external_projects/
+vendor/
